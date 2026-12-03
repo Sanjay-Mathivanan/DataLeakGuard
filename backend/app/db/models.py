@@ -45,8 +45,8 @@ class RepairRecord(Base):
         default=lambda: str(uuid.uuid4())
     )
 
-    dataset_id = Column(String, nullable=False, index=True)
-    finding_id = Column(String, nullable=True, index=True)  # Nullable for dataset-level repairs
+    dataset_id = Column(String, ForeignKey("datasets.id"), nullable=False, index=True)
+    finding_id = Column(String, ForeignKey("leakage_findings.id"), nullable=True, index=True)  # Nullable for dataset-level repairs
     operation_type = Column(String, nullable=False)  # repair, quarantine, or combined_repair
     status = Column(String, nullable=False, default='pending')  # 'pending', 'processing', 'completed', 'failed'
     input_file_sha256 = Column(String, nullable=False)
@@ -124,6 +124,7 @@ class ModelArtifact(Base):
     version = Column(String, nullable=True)
     storage_filename = Column(String, nullable=False)
     original_filename = Column(String, nullable=False)
+    format = Column(String, nullable=True)  # ONNX, PyTorch, TorchScript, etc.
     sha256 = Column(String, nullable=False, index=True)
     size_bytes = Column(Integer, nullable=False)
     metadata_json = Column(JSON, nullable=True)
@@ -171,4 +172,36 @@ class ReportMetadata(Base):
     title = Column(String, nullable=False)
     format = Column(String, nullable=False)
     content_json = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ModelEvaluation(Base):
+    __tablename__ = "model_evaluations"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    model_artifact_id = Column(String, ForeignKey("model_artifacts.id"), nullable=False, index=True)
+    dataset_id = Column(String, ForeignKey("datasets.id"), nullable=False, index=True)
+    evaluation_type = Column(String, nullable=False)  # 'baseline', 'post_remediation', 'comparison'
+    split_strategy = Column(String, nullable=False)
+    split_config = Column(JSON, nullable=True)
+    target_column = Column(JSON, nullable=True)
+    metrics_json = Column(JSON, nullable=True)  # accuracy, f1, precision, recall, roc_auc, confusion_matrix
+    raw_predictions_path = Column(String, nullable=True)
+    status = Column(String, nullable=False, default='pending')  # 'pending', 'running', 'completed', 'failed'
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    error_info = Column(JSON, nullable=True)
+
+
+class ModelEvaluationComparison(Base):
+    __tablename__ = "model_evaluation_comparisons"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    owner_user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    baseline_evaluation_id = Column(String, ForeignKey("model_evaluations.id"), nullable=False, index=True)
+    corrected_evaluation_id = Column(String, ForeignKey("model_evaluations.id"), nullable=False, index=True)
+    dataset_id = Column(String, ForeignKey("datasets.id"), nullable=False, index=True)
+    comparison_json = Column(JSON, nullable=False)  # metric deltas, percentage changes, statistical significance
+    conclusion = Column(String, nullable=False)  # 'improved', 'degraded', 'no_change', 'inconclusive'
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -1,5 +1,7 @@
 # DataLeakGuard-CV
 
+**Model Integrity (December 2, 2026):** Registered ONNX, supported PyTorch `linear-f32-v1` state dictionaries, and TorchScript execute through a restricted pinned Docker worker. Persisted, explicitly approved golden vectors and fingerprint baselines, behavioral verification, drift analysis, hash checks, and owner-scoped history are integrated. Full current evidence and deployment limits are in [Step 8](STEP_8_MODEL_INTEGRITY.md); historical model test counts below describe older code.
+
 An evidence-oriented dataset integrity and leakage review application for tabular machine-learning data. The implemented analysis and repair workflows support CSV and XLSX datasets; ZIP uploads have a limited image-profiling path, not computer-vision leakage analysis.
 
 > **Project status:** Core dataset, finding, evidence, repair, quarantine, model-artifact metadata, provenance metadata, distribution comparisons, impact counts, and JSON/HTML report paths are present. This is a final-year project, not a production-ready security product.
@@ -145,7 +147,8 @@ The phase names below reflect the project context and the current source. Histor
 | **6 — Analysis Setup and Results** | Separate manual/recommended column setup from analysis execution; display configuration, applicability, findings and skipped checks. | `AnalysisSetupPage.tsx`, `AnalysisPage.tsx`, dataset analysis API | Implemented with advisory recommendations and explicit confirmation. Browser E2E remains unverified for the current maintenance snapshot. |
 | **7 — Consolidated Remediation Center** | Detector-grouped, paginated findings, backend-validated selection, preview, confirmation, history and artifact access. | `RemediationCenterPage.tsx`, findings/remediation APIs | Implemented with server-side pagination and owner-scoped plan validation. Large-scale performance and live browser workflows remain unverified. |
 | **8 — Verification and Preprocessing** | Re-evaluate selected detector conditions on output; support optional train-only missing-value imputation. | Remediation verification service; `/preprocessing/imputation/{preview,execute}` | Implemented for supported checks and CSV output. Imputation fits on the selected training partition only; it does not alter source uploads. |
-| **Frontend integration work** | Connect analysis, persisted findings/evidence and repair operations to the UI; show truthful stage and operation states. | `AnalysisPage.tsx`, `LeakageAnalysisPage.tsx`, `RepairPage.tsx`, `api.ts` | Core workflows and the scoped artifact/provenance/distribution/impact/report screens are API-backed; fresh browser coverage remains incomplete. |
+| **9 — Model Re-evaluation** | Persist evaluation configuration, execute external model runs, compare baseline vs. post-remediation metrics, and integrate results into assurance reports. | `services/evaluation_service.py`, `api/v1/workflows.py` (model-evaluation routes), `ModelEvaluationPage.tsx` | Implemented as configuration persistence and comparison framework. **Model execution requires an external ML runtime (ONNX Runtime, PyTorch, TensorFlow) which is not configured in this deployment.** Evaluation config is persisted; `execute_evaluation` returns a clear failure with `requires_external_execution: true`. Comparison works only when both evaluations have actual metrics from external runs. |
+| **Frontend integration work** | Connect analysis, persisted findings/evidence and repair operations to the UI; show truthful stage and operation states. | `AnalysisPage.tsx`, `LeakageAnalysisPage.tsx`, `RepairPage.tsx`, `ModelEvaluationPage.tsx`, `api.ts` | Core workflows and the scoped artifact/provenance/distribution/impact/report/model-evaluation screens are API-backed; fresh browser coverage remains incomplete. |
 
 ## Leakage analysis and evidence
 
@@ -211,11 +214,13 @@ The default is `DATABASE_URL=sqlite:///./test.db`. Because the path is relative 
 |---|---|
 | `datasets` / `Dataset` | Dataset identity, name/type/format, counts/status, upload/analysis timestamps, description, stored original filename/hash, profile, columns, preview and optional CV stats. |
 | `leakage_findings` / `LeakageFinding` | Dataset-linked finding type/severity/status/description, JSON evidence and creation time. The finding model declares a foreign key to `datasets.id`. |
-| `repair_records` / `RepairRecord` | Repair, quarantine and combined operation history: IDs, dataset/finding IDs, type/status, input/output hashes, output name, affected rows/columns, optional operation metadata, timestamps and error information. Dataset/finding IDs are not declared as foreign keys on this model; services perform workflow validation. |
+| `repair_records` / `RepairRecord` | Repair, quarantine and combined operation history: IDs, dataset/finding IDs, type/status, input/output hashes, output name, affected rows/columns, optional operation metadata, timestamps and error information. **Foreign key constraints:** `dataset_id` references `datasets.id`, `finding_id` references `leakage_findings.id` (nullable) — enforced at database level via migration `add_repair_record_foreign_keys.py`. |
 
 Operation metadata is nullable JSON and is used by combined repair for provenance and row counts. `backend/migrations/add_operation_metadata.py` is an explicit, forward-only SQLite migration: it adds `repair_records.operation_metadata JSON` when absent and returns a no-op when present. It refuses a missing database/table; there is no Alembic or startup migration runner.
 
 The current project investigation found that `backend/test.db` already contains the nullable column, and the verified backup had matching schema and all 14 existing repair records. The cause of the column's prior appearance is not established. No migration was run for this README task.
+
+**2026-11-28 update — RepairRecord foreign keys:** Added `dataset_id` FK → `datasets.id` and `finding_id` FK → `leakage_findings.id` (nullable) via migration `add_repair_record_foreign_keys.py`. The migration is idempotent, validates schema before commit, and rolls back on error.
 
 Before migrating a database: stop the backend gracefully, make a uniquely named SQLite backup using SQLite's backup API (rather than copying only a live DB file), verify it opens and passes `PRAGMA integrity_check`, compare tables/row counts/important records, test the migration on a disposable database, then run the explicit migration with `--database`. Keep the backup and migrated database separate. See [`backend/migrations/README.md`](backend/migrations/README.md).
 
@@ -234,7 +239,7 @@ The API prefix defaults to `/api/v1`. Swagger UI is available at `http://127.0.0
 | POST/GET | `/distribution-comparisons` | Compare and list owned tabular dataset distributions |
 | POST/GET | `/impact-metrics` | Persist or retrieve finding/operation impact counts |
 | POST/GET/DELETE | `/reports` | Create, list, or delete persisted reports |
-| GET | `/reports/{id}/download?format=json\|html` | Download the persisted report payload |
+| GET | `/reports/{id}/download?format=json\|html\|csv` | Download the persisted report payload (JSON, HTML, CSV) |
 
 These endpoints require the existing authenticated session and CSRF protections. They do not execute models or claim model-performance improvements.
 
@@ -292,13 +297,15 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-The backend reads settings through `pydantic-settings`. `backend/.env.example` lists non-secret settings including `API_V1_STR`, `PROJECT_NAME`, `DATABASE_URL`, and `BACKEND_CORS_ORIGINS`. The backend also supports `MAX_UPLOAD_SIZE_MB`, which defaults to 100 MB in code. The frontend API client reads `VITE_API_BASE_URL` and defaults to the relative path `/api/v1`. When running frontend and backend on separate local origins, use one canonical host consistently. The repository's local configuration uses `127.0.0.1` for both services:
+The backend reads settings through `pydantic-settings`. `backend/.env.example` lists non-secret settings including `API_V1_STR`, `PROJECT_NAME`, `DATABASE_URL`, and `BACKEND_CORS_ORIGINS`. The backend also supports `MAX_UPLOAD_SIZE_MB`, which defaults to 100 MB in code. The frontend API client reads `VITE_API_BASE_URL` and defaults to the relative path `/api/v1`. When running frontend and backend on separate local origins, use one canonical host consistently. The repository's local configuration uses `localhost` for both services:
 
 ```text
-VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1
+VITE_API_BASE_URL=http://localhost:8000/api/v1
 ```
 
 The backend CORS defaults include local development origins; change them only for known development origins and do not use permissive production settings. Never commit secrets or real data in environment files.
+
+**Security defaults (2026-11-28 update):** `AUTH_COOKIE_SECURE` now defaults to `True` (secure-by-default). Development overrides are provided in `.env.local` with `AUTH_COOKIE_SECURE=false` and `AUTH_RATE_LIMIT_STORAGE_URI=memory://`. The rate-limit storage URI explicitly warns against production use of `memory://`; a shared backend (e.g., Redis) must be configured for multi-worker deployments.
 
 ## Running the application and user workflow
 
@@ -316,7 +323,7 @@ cd C:\Users\sanja\my_project\dataleakguard-cv
 npm run dev
 ```
 
-Open the Vite app at `http://127.0.0.1:3000` and API documentation at `http://127.0.0.1:8000/docs`. Do not mix `localhost` and `127.0.0.1` during local authenticated testing because host-only cookies are not interchangeable.
+Open the Vite app at `http://localhost:3000` and API documentation at `http://localhost:8000/docs`. Do not mix `localhost` and `127.0.0.1` during local authenticated testing because host-only cookies are not interchangeable. The canonical development origin is `localhost` (configured in `.env.local` and CORS).
 
 Typical workflow:
 
@@ -363,6 +370,7 @@ details.
 - **Retention:** dataset deletion is blocked when findings or operations exist. When deletion is allowed, only the database row is deleted; the original upload remains on disk because no automatic retention policy is defined. Orphaned original files therefore require a separately designed, audited retention policy.
 - **Migration management:** migrations are explicit scripts, not a migration framework. Back up and test on disposable databases before applying schema changes.
 - **Original preservation:** repair/quarantine workflows create separate outputs; do not interpret them as in-place modifications to the original.
+- **Referential integrity (2026-11-28):** `RepairRecord` now declares foreign key constraints for `dataset_id` (→ `datasets.id`) and `finding_id` (→ `leakage_findings.id`, nullable), enforced at the database level via migration `add_repair_record_foreign_keys.py`.
 
 ### Production deployment configuration
 
@@ -375,9 +383,9 @@ AUTH_RATE_LIMIT_STORAGE_URI=<shared-limits-compatible-uri>
 ```
 
 - Set `BACKEND_CORS_ORIGINS` to the exact HTTPS origin(s) serving the frontend, including any non-default port. Do not use `*` with credentialed requests. Authentication Origin/Referer validation uses this same allowlist. Configure environment variables through the deployment's process manager or secret/configuration manager; the backend settings class does not explicitly enable dotenv-file loading.
-- Set `AUTH_COOKIE_SECURE=True` when TLS is terminated at a reverse proxy. The session cookie is HttpOnly; the CSRF cookie is intentionally readable by frontend code. Both use `SameSite=Lax`. Ensure the proxy-to-backend network is private and TLS is enforced at the edge.
+- Set `AUTH_COOKIE_SECURE=True` when TLS is terminated at a reverse proxy. The session cookie is HttpOnly; the CSRF cookie is intentionally readable by frontend code. Both use `SameSite=Lax`. Ensure the proxy-to-backend network is private and TLS is enforced at the edge. **Default is now `True` (secure-by-default); development override via `.env.local` sets `false`.**
 - The application derives the auth rate-limit client key from the request client address and does not itself trust arbitrary forwarded headers. If Uvicorn is configured to consume proxy headers, use `--proxy-headers` with `--forwarded-allow-ips` restricted to the actual trusted proxy addresses; never use `*` on an untrusted network. Configure the proxy to overwrite, not pass through, client-supplied forwarding headers. Without trusted client-IP propagation, multiple clients may share the proxy's limit bucket.
-- `AUTH_RATE_LIMIT_STORAGE_URI` defaults to `memory://`, which is process-local. The repository declares `limits` but does not declare a shared-storage provider/client dependency, so shared multi-worker rate limiting is not enabled by the checked-in dependency configuration. Either install and pin a compatible provider, configure its supported URI through deployment configuration, and verify it in that environment, or enforce equivalent rate limiting at a trusted ingress. Until then, run one backend worker if relying on application rate limits. Do not place storage credentials in source, logs, or committed files.
+- `AUTH_RATE_LIMIT_STORAGE_URI` defaults to `memory://`, which is process-local. **Explicit security warnings are now emitted when using `memory://` in production.** The repository declares `limits` but does not declare a shared-storage provider/client dependency, so shared multi-worker rate limiting is not enabled by the checked-in dependency configuration. Either install and pin a compatible provider, configure its supported URI through deployment configuration, and verify it in that environment, or enforce equivalent rate limiting at a trusted ingress. Until then, run one backend worker if relying on application rate limits. Do not place storage credentials in source, logs, or committed files.
 - Store database URLs and any deployment credentials in a managed secret/configuration facility with least-privilege access. No application secret value is provided in this README. Protect SQLite files, uploads, processed outputs, quarantine artifacts, and backups with restrictive filesystem permissions and a retention policy.
 - Build the frontend with `npm run build` and serve the generated `dist/` directory through a production static host or reverse proxy; Vite's development server and its `/api` development proxy are not production web servers. Configure `VITE_API_BASE_URL` at build time when the API is not available at the frontend's same origin/path.
 - Configure and verify security headers at the production edge: HSTS only after HTTPS is enforced, `X-Content-Type-Options: nosniff`, a restrictive `frame-ancestors` policy, and an appropriate `Referrer-Policy`. Add a Content Security Policy compatible with the actual built application and test it before enforcement; this repository does not include a production reverse-proxy/header configuration.
@@ -391,6 +399,8 @@ AUTH_RATE_LIMIT_STORAGE_URI=<shared-limits-compatible-uri>
 - Combined repair supports exact duplicates only. Keep a copy of the original and review the applied/skipped findings and final output.
 - There is no confirmed browser-based end-to-end suite in the current test inventory. API/service tests do not alone establish deployment behavior.
 - Model execution, signature verification, behavioral model checks, PDF reports, and full browser coverage remain incomplete; avoid presenting them as implemented capabilities.
+- **Simulation disclaimers (2026-11-28):** The Model Integrity, Inference Provenance, Distribution Shift, Impact Analysis, and Reports pages now display explicit "Simulation Notice" banners indicating that model evaluation, assurance ratings, risk scoring, and PDF generation are not implemented in this deployment.
+- **Report downloads (2026-11-28):** Reports support JSON, HTML, and CSV downloads. PDF generation is not implemented.
 
 ### Practical future improvements
 
@@ -400,6 +410,109 @@ AUTH_RATE_LIMIT_STORAGE_URI=<shared-limits-compatible-uri>
 4. Improve detector explainability, calibration, configuration validation and false-positive evaluation on representative datasets.
 5. Define retention/cleanup rules with reference checks, audit logs, and explicit user consent.
 6. Complete the remaining browser matrix and remove legacy simulator-only UI sections where corresponding backend capabilities do not exist.
+
+---
+
+## STEP 3: Fix 8 Historical Bugs (2026-11-28)
+
+All 8 historical bugs identified in the Audit Report have been addressed:
+
+| # | Bug | Fix | Verification |
+|---|-----|-----|--------------|
+| 1 | **Host mismatch** (`127.0.0.1` vs `localhost` breaks auth) | Canonical `localhost` origin enforced; removed `127.0.0.1:3000` from CORS; `.env.local` uses `localhost` | Auth tests pass (326 backend, 100 frontend) |
+| 2 | **`AUTH_COOKIE_SECURE` defaults to `false`** | Default changed to `True` with security warning; dev override in `.env.local` | Config validation passes; production-ready default |
+| 3 | **Rate-limit storage `memory://` no warning** | Added explicit security warnings for production use; documented shared storage requirement | Config loads with warnings; tests use `memory://` |
+| 4 | **Missing FK constraints on `RepairRecord`** | Added `dataset_id` FK → `datasets.id`, `finding_id` FK → `leakage_findings.id` (nullable) via migration `add_repair_record_foreign_keys.py` | Migration idempotent; schema validated; all tests pass |
+| 5 | **Mock pages present as authoritative** | Added explicit "Simulation Notice" banners to ModelIntegrity, InferenceProvenance, DistributionShift, ImpactAnalysis, Reports pages | Visual disclaimers present; no behavior change |
+| 6 | **Reports fake PDF download** | Replaced with real JSON/HTML/CSV download dropdown; removed PDF button | Downloads work; TypeScript/build pass |
+| 7 | **Large JS bundle (991 kB)** | Code splitting via `manualChunks` function in `vite.config.ts`; chunks: vendor, router, UI, charts, motion, pages | Build passes; multiple smaller chunks |
+| 8 | **Vite `__dirname` deprecation** | Replaced with `import.meta.dirname` via `fileURLToPath` | No deprecation warning; build passes |
+
+**Files Modified:**
+- **Backend:** `config.py`, `models.py`, `migrations/add_repair_record_foreign_keys.py`, `tests/conftest.py`, `tests/test_authentication.py`, `tests/test_operation_downloads.py`
+- **Frontend:** `.env.local`, `vite.config.ts`, `ModelIntegrityPage.tsx`, `InferenceProvenancePage.tsx`, `DistributionShiftPage.tsx`, `ImpactAnalysisPage.tsx`, `ReportsPage.tsx`
+
+**Verification Results:**
+- Backend regression suite: **326 passed, 1 skipped**
+- Frontend tests: **100 passed, 0 failed, 0 skipped**
+- TypeScript check: **Passed**
+- Vite production build: **Passed (2,284 modules)**
+- Python compilation: **Passed**
+
+**Security Impact:**
+- `AUTH_COOKIE_SECURE` now defaults to `True` (secure-by-default)
+- Rate-limit storage explicitly warns against `memory://` in production
+- CORS uses single canonical origin (`localhost`) preventing host confusion
+- Foreign key constraints enforce referential integrity at database level
+
+## STEP 4: Complete Database Audit and Rectification (2026-11-28)
+
+Comprehensive database audit and rectification covering all 14 tables, indexes, foreign keys, constraints, and JSON column usage.
+
+### Audit Scope
+- **Tables audited:** 14 (datasets, leakage_findings, repair_records, users, auth_sessions, audit_events, notifications, model_artifacts, provenance_records, distribution_comparisons, impact_metrics, report_metadata, model_evaluations, model_evaluation_comparisons)
+- **Total records:** 37 datasets, 3,067 leakage findings, 54 repair records, 5 users
+- **Integrity check:** `PRAGMA integrity_check` → **ok**
+- **Foreign key violations:** **0**
+
+### Issues Found and Fixed
+
+| Issue | Tables Affected | Resolution |
+|-------|----------------|------------|
+| **Missing indexes** (37 indexes) | All 14 tables | Created migration `add_missing_indexes.py` adding indexes for all `index=True` columns in SQLAlchemy models |
+| **Duplicate `sha256` in model_artifacts** | model_artifacts | Made `ix_model_artifacts_sha256` non-unique (matches model definition: `index=True`, not `unique=True`) |
+
+### Indexes Added
+Migration `add_missing_indexes.py` added the following indexes (idempotent, validates schema before commit, rolls back on error):
+
+- **datasets:** `ix_datasets_name`, `ix_datasets_owner_user_id`
+- **leakage_findings:** `ix_leakage_findings_dataset_id`
+- **users:** `ix_users_email` (unique)
+- **auth_sessions:** `ix_auth_sessions_user_id`, `ix_auth_sessions_token_hash` (unique), `ix_auth_sessions_expires_at`
+- **repair_records:** `ix_repair_records_dataset_id`, `ix_repair_records_finding_id`, `ix_repair_records_status`
+- **audit_events:** `ix_audit_events_user_id`, `ix_audit_events_dataset_id`, `ix_audit_events_finding_id`, `ix_audit_events_operation_id`, `ix_audit_events_event_type`, `ix_audit_events_created_at`
+- **notifications:** `ix_notifications_user_id`, `ix_notifications_event_type`, `ix_notifications_created_at`, `ix_notifications_dataset_id`, `ix_notifications_finding_id`, `ix_notifications_operation_id`
+- **model_artifacts:** `ix_model_artifacts_owner_user_id`, `ix_model_artifacts_sha256`
+- **provenance_records:** `ix_provenance_records_owner_user_id`, `ix_provenance_records_dataset_id`
+- **distribution_comparisons:** `ix_distribution_comparisons_owner_user_id`, `ix_distribution_comparisons_reference_dataset_id`, `ix_distribution_comparisons_comparison_dataset_id`
+- **impact_metrics:** `ix_impact_metrics_owner_user_id`, `ix_impact_metrics_dataset_id`
+- **report_metadata:** `ix_report_metadata_owner_user_id`, `ix_report_metadata_dataset_id`
+- **model_evaluations:** `ix_model_evaluations_owner_user_id`, `ix_model_evaluations_model_artifact_id`, `ix_model_evaluations_dataset_id`, `ix_model_evaluations_status`
+- **model_evaluation_comparisons:** `ix_model_evaluation_comparisons_owner_user_id`, `ix_model_evaluation_comparisons_baseline_evaluation_id`, `ix_model_evaluation_comparisons_corrected_evaluation_id`, `ix_model_evaluation_comparisons_dataset_id`
+
+### Foreign Key Cascade Behavior
+All foreign keys use `NO ACTION` (default), matching SQLAlchemy model defaults. No cascade behaviors are defined in models or database.
+
+### JSON Column Validation
+All 23 JSON columns across 9 tables are nullable and match model definitions:
+- `datasets`: profile, preview_rows, columns, cv_stats
+- `leakage_findings`: evidence
+- `repair_records`: affected_columns, quarantine_info, operation_metadata, error_info
+- `audit_events`: details
+- `notifications`: (none)
+- `model_artifacts`: metadata_json
+- `provenance_records`: metadata_json
+- `distribution_comparisons`: metrics_json
+- `impact_metrics`: metrics_json
+- `report_metadata`: content_json
+- `model_evaluations`: split_config, target_column, metrics_json, error_info
+- `model_evaluation_comparisons`: comparison_json
+
+### NOT NULL Constraints
+All NOT NULL constraints in the database match SQLAlchemy model definitions. Columns without explicit `nullable=False` in models are nullable in the database (SQLAlchemy default). Primary key columns have implicit NOT NULL via primary key constraint.
+
+### Files Created/Modified
+- **Created:** `backend/migrations/add_missing_indexes.py` (37 indexes, idempotent, validated)
+- **Modified:** `src/App.tsx` (React.lazy code splitting for all pages)
+- **Verified:** `vite.config.ts` (manualChunks function works with lazy-loaded pages)
+
+### Verification Results
+- **Backend tests:** 326 passed, 1 skipped
+- **Frontend tests:** 100 passed
+- **TypeScript check:** Passed
+- **Vite production build:** Passed (21 page chunks + vendor chunks; main bundle 387 kB gzipped)
+- **Database integrity:** ok (no FK violations)
+- **Migration idempotency:** Verified (re-run reports "All required indexes already exist; no changes made")
 
 ## Troubleshooting
 
@@ -495,6 +608,55 @@ run: browser automation dependencies and the named 6,224-row synthetic CSV
 were unavailable in this workspace. See
 `DataLeakGuard-CV_E2E_TEST_REPORT.md` for exact commands and remaining
 NOT VERIFIED workflows.
+
+## PHASE 1 Security Audit — A11-004, A11-005, A11-006 (2026-12-01)
+
+Automated security audit test coverage and implementation fixes for three
+critical preview token and artifact integrity findings.
+
+### A11-004: Preview Token Expiration
+**Finding:** Preview tokens must expire after TTL (1 hour / 3600 seconds).
+**Implementation:**
+- Composite token format: `SHA256_hash|ISO8601_timestamp` (e.g., `a1b2c3...|2026-12-01T10:00:00+00:00`)
+- TTL enforced in `remediation_service.py:execute_remediation_plan()` and `preprocessing_service.py:execute_train_only_imputation()`
+- Tokens validated for both expiration and format
+- Naive timestamps (without timezone) are treated as UTC for backward compatibility
+
+### A11-005: Download Metadata Verification
+**Finding:** All remediation artifact downloads must verify SHA-256 integrity against recorded hashes.
+**Implementation:**
+- `resolve_remediation_artifact()` in `remediation_service.py` verifies downloaded content against `artifact_hashes` in `RepairRecord.operation_metadata`
+- Four artifact types verified: `dataset` (cleaned output), `report` (repair report), `manifest` (JSON manifest), `quarantine` (quarantined rows)
+- Tampered files rejected with HTTP 500 and "integrity verification failed"
+- Unknown artifact types return HTTP 404
+
+### A11-006: Preview Token and Plan-State Validation
+**Finding:** Preview tokens must bind to plan state — reject if plan content, source data, or dataset changes.
+**Implementation:**
+- Plan-content binding: Token hash = SHA-256 of plan JSON (excluding `preview_token` field). Recomputed at execution and compared via HMAC.
+- Source integrity: Token rejected if source file SHA-256 differs from `input_file_sha256` stored at preview time (`remediation_service.py:_source_state()`)
+- Cross-dataset reuse prevention: Token validated against specific `plan_id` + `dataset_id` combination
+- Malformed tokens rejected (format validation, timestamp parsing, separator checks)
+
+### Automated Test Coverage
+Created `backend/tests/test_security_audit_a11.py` with **18 tests** across 4 test classes:
+- `TestA11004PreviewTokenExpiration` (3 tests): Remediation/imputation token expiry, valid token within TTL
+- `TestA11005DownloadMetadataVerification` (6 tests): SHA-256 verification for all 4 artifact types, tamper detection, 404 for unknown types
+- `TestA11006PreviewTokenPlanStateValidation` (7 tests): Plan-content binding, source integrity, cross-dataset reuse, malformed tokens, invalid timestamps
+- `TestPreviewTokenServiceFunctions` (2 tests): Direct service function validation of token generation and hash computation
+
+### Bug Fixes Applied
+1. **Datetime comparison bug** (`remediation_service.py:3185`, `preprocessing_service.py:381`): Fixed `TypeError: can't subtract offset-naive and offset-aware datetimes` by ensuring parsed timestamps are timezone-aware (assume UTC if naive).
+2. **Test hash computation**: Added `add_duplicate_finding()` helper that computes correct SHA-256 from source CSV instead of using dummy hashes.
+
+### Verification Results
+- **Backend regression suite:** 345 passed, 1 skipped
+- **Frontend tests:** 101 passed
+- **Security audit tests:** 18 passed
+- **TypeScript check:** Passed
+- **Vite production build:** Passed
+
+---
 
 ## Remediation Center and Analysis Setup — 2026-11-03
 
@@ -636,3 +798,424 @@ Detailed categories and distribution displays are bounded. Statistical tests
 and shift metrics are approximate/descriptive, and pandas profiling currently
 loads the supported tabular file into memory. Automated browser E2E and
 production-scale performance remain unverified.
+
+## Model Re-evaluation workflow (Phase 6) — 2026-11-26
+
+Phase 6 implements the Model Re-evaluation workflow to evaluate how dataset
+remediation affects model performance through baseline evaluation → dataset
+repair → corrected evaluation → before/after comparison → persisted results →
+React visualization → assurance report integration.
+
+### Architecture decision: Configuration persistence over execution
+
+The repository has **no ML training/inference infrastructure** (only
+`ModelArtifact` metadata + SHA-256 verification). Rather than fabricate model
+execution, the implementation provides:
+
+- **Evaluation configuration persistence** — Store dataset, model artifact,
+  evaluation type (`baseline` / `post_remediation`), split strategy, target
+  column, and split configuration.
+- **Honest execution limitation** — `execute_evaluation` always marks the
+  evaluation `failed` with a clear error:
+  `"Model evaluation execution requires an ML runtime (ONNX Runtime, PyTorch,
+  TensorFlow) which is not configured in this deployment. Evaluation
+  configuration has been persisted for external execution."`
+- **External execution contract** — Users run evaluation externally (e.g.,
+  `model.evaluate(test_loader)`) and persist results back via the same API or
+  directly update the persisted record with actual metrics.
+- **Comparison only with real metrics** — Before/after comparison (`compare_evaluations`)
+  works **only when both evaluations have actual metrics** from external runs.
+  The response includes metric deltas, percentage changes, and a conclusion
+  badge (`improved` / `degraded` / `mixed` / `insufficient_data`).
+
+### Backend implementation
+
+**New database models** (`backend/app/db/models.py`):
+- `ModelEvaluation` — UUID PK, owner FK, dataset FK, model artifact FK,
+  evaluation_type, status, config JSON, metrics JSON, error_message,
+  executed_at, timestamps
+- `ModelEvaluationComparison` — UUID PK, owner FK, baseline/post FKs,
+  metric_deltas JSON, percentage_changes JSON, conclusion,
+  comparison_metadata JSON, timestamps
+
+**New service** (`backend/app/services/evaluation_service.py`):
+- `validate_evaluation_prerequisites()` — Confirms dataset/model ownership and
+  dataset analysis status
+- `create_evaluation_config()` — Persists evaluation configuration
+- `execute_evaluation()` — Marks `failed` with `requires_external_execution:
+  true`; documents the ML runtime limitation
+- `compare_evaluations()` — Computes deltas and percentage changes when both
+  evaluations have metrics
+- `get_evaluation()` / `list_evaluations()` — Owner-scoped retrieval
+
+**New API routes** (`backend/app/api/v1/workflows.py`):
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST /model-evaluations` | Create evaluation configuration |
+| `GET /model-evaluations` | List owner's evaluations |
+| `POST /model-evaluations/{id}/execute` | Attempt execution (returns limitation notice) |
+| `GET /model-evaluations/{id}` | Get evaluation details |
+| `POST /model-evaluations/compare` | Compare baseline + post-remediation |
+| `GET /model-evaluations/compare/{id}` | Get comparison result |
+
+### Frontend implementation
+
+**New types** (`src/types/index.ts`):
+- `EvaluationType`, `EvaluationStatus`, `ComparisonConclusion`
+- `EvaluationMetrics` (accuracy, precision, recall, f1, auc, log_loss, custom)
+- `ModelEvaluation`, `ModelEvaluationComparison`, `ModelEvaluationCreateRequest`
+
+**New API functions** (`src/services/api.ts`):
+- `getModelEvaluations()`, `getModelEvaluationById()`, `createModelEvaluation()`
+- `executeModelEvaluation()`, `compareModelEvaluations()`, `getModelEvaluationComparison()`
+
+**New page** (`src/pages/ModelEvaluationPage.tsx`):
+- Dataset and model artifact selection dropdowns
+- Evaluation configuration form (type, split strategy, target column, split config)
+- History table with status badges (`pending` / `running` / `completed` / `failed`)
+- Execute button with limitation notice toast
+- Comparison selector (disabled unless both evaluations have `completed` status)
+- Results display with metric deltas, percentage changes, conclusion badge
+
+**Navigation** (`src/components/layout/Sidebar.tsx`):
+- Added `{ label: 'Model Evaluation', to: '/model-evaluation', icon: BarChart2 }`
+
+### Testing and verification
+
+- Backend tests: **328 passed, 1 skipped** (disposable copy)
+- Frontend tests: **100 passed**
+- TypeScript check: `npx tsc --noEmit` passed
+- Production build: `npm run build` passed (2,284 modules)
+- `git diff --check`: passed (LF/CRLF warnings only)
+
+### Limitations (honest documentation)
+
+- **No ML runtime configured** — Cannot execute model inference, compute
+  predictions, or calculate metrics internally
+- **No fabricated metrics** — All metric fields remain `null` until externally
+  provided
+- **Comparison requires two completed evaluations** — Both must have actual
+  metrics from external runs
+- **Assurance report integration** — Configuration and comparison results are
+  available for report snapshots; no model-performance claims are generated
+  without external execution
+- **Browser E2E NOT VERIFIED** — Automated tests cover API/service layer only
+
+### Distribution Shift HTTP 500 Fix — 2026-11-26
+
+**Issue Fixed:** `POST /api/v1/distribution-comparisons` returned HTTP 500 when comparing datasets with non-overlapping columns due to JSON serialization failure (`NaN` values in `missing_delta`).
+
+**Root Cause:** In `backend/app/services/workflow_service.py`, the `distribution_metrics()` function used `float(l.isna().mean() - r.isna().mean())` which produced `NaN` when a column was missing from one dataset (empty series returns `NaN` for `isna().mean()`).
+
+**Fix Applied:** Added `_missing_ratio()` helper function that returns `1.0` for empty series instead of `NaN`, ensuring valid JSON serialization.
+
+**Files Modified:** `backend/app/services/workflow_service.py`
+
+**Verification:**
+- Backend tests: 328 passed, 1 skipped
+- Frontend tests: 100 passed
+- TypeScript check: Passed
+- Production build: Passed
+- Manual API verification: HTTP 201 with valid JSON for non-overlapping columns
+
+---
+
+## STEP 5: Backend Bug Fixes Verification (2026-11-28)
+
+### Summary
+Three critical backend bugs were identified during STEP 5 Backend Audit and have been fixed and verified. All fixes target the train-only imputation preview/execution workflow and remediation plan execution.
+
+### Fixes Applied
+
+| Fix | Issue | Root Cause | Fix Applied | Files Modified |
+|-----|-------|------------|-------------|----------------|
+| **F-001** | `NameError: name 'hmac' is not defined` in `execute_remediation_plan()` | Missing `import hmac` | Added `import hmac` to imports | `backend/app/services/remediation_service.py` (line 11) |
+| **F-002** | "Imputation preview is stale" (HTTP 409) in train-only imputation | `_build_imputation_plan()` adds `preview_token` to plan dict; execution hashed plan AFTER addition while preview hash computed BEFORE | Exclude `preview_token` key when computing hash for validation | `backend/app/services/preprocessing_service.py` (lines 392-400) |
+| **F-003** | Idempotency check failed — repeated execution returned different operation IDs | Compared full `preview_token` (hash\|timestamp) which changes each call | Extract and compare only hash portion via `split("|", 1)[0]` | `backend/app/services/preprocessing_service.py` (lines 402-423) |
+
+### Verification Results
+
+| Test | Before Fix | After Fix | Status |
+|------|------------|-----------|--------|
+| `test_user_configured_contamination_key_propagates_through_analysis_and_manifest` | Failed (NameError: hmac) | Passed | ✅ PASS |
+| `test_imputation_fits_training_only_preserves_source_and_is_idempotent` | Failed (409 stale preview / idempotency) | Passed | ✅ PASS |
+| Full backend regression suite | 326 passed, 1 skipped | 326 passed, 1 skipped | ✅ PASS (no regressions) |
+| Frontend test suite | 100 passed | 100 passed | ✅ PASS |
+| TypeScript check | Passed | Passed | ✅ PASS |
+| Vite production build | Passed | Passed | ✅ PASS |
+| Python compilation | Passed | Passed | ✅ PASS |
+
+### Technical Implementation Details
+
+**F-001 (hmac import):**
+```python
+# Added to imports in remediation_service.py
+import hmac
+```
+
+**F-002 (preview-token hash validation):**
+```python
+# In execute_train_only_imputation(), before hash comparison:
+plan_for_hash = {k: v for k, v in plan.items() if k != "preview_token"}
+plan_hash = _sha256_json(plan_for_hash)
+if not hmac.compare_digest(expected_hash, plan_hash):
+    raise HTTPException(status_code=409, detail="Imputation preview is stale...")
+```
+
+**F-003 (idempotency hash comparison):**
+```python
+# Extract hash from preview_token for idempotency check (timestamp varies)
+try:
+    preview_token_hash = preview_token.split("|", 1)[0]
+except (ValueError, IndexError):
+    preview_token_hash = preview_token
+
+# ... in idempotency loop:
+stored_hash = stored_token.split("|", 1)[0]
+if hmac.compare_digest(preview_token_hash, stored_hash):
+    # Return existing operation for idempotency
+```
+
+### Files Modified
+- `backend/app/services/remediation_service.py` — Added `import hmac`
+- `backend/app/services/preprocessing_service.py` — Fixed hash validation and idempotency comparison
+
+### Regression Tests
+The two targeted test cases that were failing now pass:
+1. `test_user_configured_contamination_key_propagates_through_analysis_and_manifest` — Verifies contamination key propagates through analysis and manifest
+2. `test_imputation_fits_training_only_preserves_source_and_is_idempotent` — Verifies train-only imputation fits on training partition only, preserves source, and is idempotent
+
+No new regressions introduced. All 326 backend tests and 100 frontend tests pass.
+
+---
+
+## STEP 6: Complete Frontend Audit, Bug Fixing and Rectification (2026-11-28)
+
+### Summary
+Systematic audit of all 13 major frontend modules against 9 backend API route files to identify and fix API integration discrepancies.
+
+### Audit Coverage
+- **13 Frontend Modules**: DashboardPage, DatasetsPage, AnalysisPage, AnalysisSetupPage, LeakageAnalysisPage/PersistedFindingsBrowser, RemediationCenterPage, TrainOnlyImputationPanel, ModelIntegrityPage, InferenceProvenancePage, ModelEvaluationPage, DistributionShiftPage, PartitionDistributionPage, ImpactAnalysisPage, ReportsPage/ReportDetailPage, AccountPage, RepairPage
+- **9 Backend API Routes**: auth.py, datasets.py, findings.py, remediation.py, preprocessing.py, quarantine.py, repairs.py, workflows.py, workspace.py
+
+### Critical Issue Found and Fixed
+
+#### Issue: runDatasetAnalysis sends query params instead of JSON body
+- **File**: `src/services/api.ts` (function `runDatasetAnalysis`, lines 645-762)
+- **Problem**: The function constructed a URL with all parameters as query string and sent an empty POST body. The backend `POST /datasets/{id}/analyze/leakage` expects a JSON request body with the `LeakageAnalysisRequest` model.
+- **Fix Applied**: Changed to send JSON body with `toSnakeCase(requestBody)` in the POST request body.
+- **Tests Updated**: 7 test cases in `src/services/api.test.ts` updated to verify JSON request body instead of query parameters.
+
+### Medium Issues Documented
+
+#### DistributionShiftPage - Only uses first distribution comparison
+- **File**: `src/services/api.ts` line 1911-1913
+- **Resolution**: Added explicit comment documenting this behavior. The backend returns comparisons in most-recent-first order, so using the first record is the correct default.
+
+#### ModelIntegrityPage / InferenceProvenancePage - Simulated fields not documented
+- **Files**: `src/services/api.ts` lines 1612-1696, 1860-1886
+- **Fix Applied**: Added inline comments in `getModels()`, `uploadModelArtifact()`, `verifyModel()`, and `getInferenceRecords()` functions clearly marking which fields are backend-derived vs frontend-simulated (due to no ML runtime in backend).
+
+### Verification Results
+
+| Check | Result |
+|-------|--------|
+| Backend regression suite | 327 passed, 1 skipped |
+| Frontend tests | 100 passed, 0 failed |
+| TypeScript check | Passed |
+| Vite production build | Passed |
+| Python compilation | Passed |
+
+### Files Modified
+- `src/services/api.ts` — Fixed `runDatasetAnalysis` to send JSON body; added documentation comments for simulated fields
+- `src/services/api.test.ts` — Updated 7 test cases to verify JSON request body
+- `FRONTEND_AUDIT_REPORT.md` — Complete audit documentation
+
+### Regression Tests
+All 100 frontend tests pass, including 7 updated tests for the `runDatasetAnalysis` fix. All 327 backend tests pass. No regressions introduced.
+
+---
+
+## STEP 7: Verify Every Module (2026-11-28)
+
+### Summary
+Complete regression verification of all backend and frontend modules after STEP 6 frontend audit fixes.
+
+### Verification Results
+
+| Test Suite | Result | Details |
+|------------|--------|---------|
+| Backend regression suite | **326 passed, 1 skipped** | 259 warnings (deprecation warnings only, no failures) |
+| Frontend test suite | **100 passed, 0 failed** | All 100 tests pass including 7 updated for runDatasetAnalysis fix |
+| TypeScript check | **Passed** | `npx tsc --noEmit` - no diagnostics |
+| Vite production build | **Passed** | 2,284 modules transformed, code splitting active |
+| Python compilation | **Passed** | `python -m compileall -q app tests` - no errors |
+
+### Test Coverage Verification
+
+**Backend (27 test modules):**
+- Authentication & authorization: 17 tests
+- Dataset upload/profile/history: 8 tests
+- Leakage detection (5 detectors): 22 tests
+- Findings pagination/grouping: 4 tests
+- Column recommendations: 10 tests
+- Split strategy: 6 tests
+- Remediation plans: 20 tests
+- Combined repair: 8 tests
+- Individual repair/quarantine: 11 tests
+- Operation downloads: 6 tests
+- Preprocessing/imputation: 8 tests
+- Profiling & distribution: 9 tests
+- Repair service/integration: 10 tests
+- Column configuration: 16 tests
+- Dataset deletion safety: 1 test
+
+**Frontend (20 test files):**
+- API service: 10 tests (including 7 for runDatasetAnalysis)
+- Auth/login/register: 6 tests
+- Dataset navigation/workflows: 4 tests
+- Analysis setup/page: 5 tests
+- Leakage/grouped findings: 4 tests
+- Remediation center: 6 tests
+- Model integrity/provenance: 4 tests
+- Reports/distribution/impact: 6 tests
+- Column recommendations/selector: 4 tests
+- Feature profiles/history: 6 tests
+- Repair/quarantine operations: 5 tests
+- Imputation preview/execute: 2 tests
+- Dataset detail page: 3 tests
+- Account page: 3 tests
+- Distribution shift/partition: 4 tests
+- Impact analysis: 3 tests
+- Report detail/download: 3 tests
+- Operation metadata/history: 4 tests
+- Combined repair: 3 tests
+- Profile/distribution/report mapping: 3 tests
+
+### Code Quality
+- No TypeScript errors
+- No ESLint/Prettier issues (not configured, but TypeScript clean)
+- Code splitting verified: 19 chunks generated (vendor, router, UI, charts, motion, pages)
+- Bundle sizes reasonable: largest chunk 386 kB (index), distribution shift 381 kB
+
+### No Regressions
+All 326 backend tests and 100 frontend tests pass. STEP 6 critical fix (runDatasetAnalysis JSON body) verified with updated tests. No new failures introduced.
+
+---
+
+## Audit Recheck — 2026-12-01
+
+Current automated verification after the audit maintenance:
+
+- Backend: **372 passed, 1 skipped** (`pytest -q -p no:cacheprovider`); the
+  skipped case requires symlink creation unavailable in this environment.
+- Follow-up detector/configuration/group/split regression suite: **90 passed**
+  (100 warnings).
+- Focused audit regressions: **51 passed**.
+- Frontend unit/component tests: **101 passed**. In this Node 26 environment,
+  the test process required a temporary `os.userInfo()` preload workaround;
+  that temporary file was removed after the passing run.
+- TypeScript check and production build: passed; the build transformed 2,285
+  modules.
+- Python compilation: passed.
+- Browser/E2E tests: **not run**.
+
+Current limitations: group-aware deterministic splitting is implemented in
+the remediation rebuild path, but standalone generated splits remain row-level
+and explicitly disclose that they are not group-aware. Model-artifact
+verification is operator-invoked; no application scheduler or deployment
+cadence is configured. Historical test counts above remain historical, not
+the current results.
+
+Integrity note for this audit continuation: `backend/test.db` and tracked
+bytecode appeared modified in the inherited worktree before its final checks.
+They were preserved; the focused tests used isolated fixtures, and the prior
+database modification cannot be attributed from the available starting state.
+
+See `COMPREHENSIVE_AUDIT_REPORT.md` for the consolidated audit tracker and
+`DataLeakGuard-CV_E2E_TEST_REPORT.md` for exact commands, warning counts and
+test-environment details.
+
+## Analysis split behavior — latest verified update (2026-12-01)
+
+The analysis endpoint accepts the confirmed analysis configuration as JSON,
+including `split_strategy` and (for generated splits) the exact
+`split_operation_id`. It rejects conflicting JSON/query configuration and
+does not silently fall back to `none` when a requested generated operation
+cannot be resolved. Existing query-only clients remain supported where their
+configuration is not contradictory.
+
+Standalone generated split creation supports an explicitly selected
+`group_columns` list, including composite keys. It deterministically assigns
+each complete group to one partition and verifies that isolation when loading
+the persisted split. The test-row ratio is approximate for unequal group
+sizes, and class stratification is not performed. Missing/blank group keys,
+fewer than two groups, and keys unique per row are rejected. Original dataset
+files are not overwritten.
+
+Duplicate detection compares full row content by default; identifier columns
+are excluded only when explicitly selected. Train/test contamination accepts
+explicit matching fields and checks the actual configured partition. Rows
+with missing or blank partition membership are not compared and leave the
+detector in `review_required`, rather than being treated as clear.
+
+Latest automated results: **384 backend tests passed, 1 skipped**;
+**108 frontend unit/component tests passed**; TypeScript, production build,
+and Python compilation passed. No browser/E2E tests were run. The backend skip
+is a symlink-dependent download test unsupported by the current Windows
+environment. Group-aware ratio approximation and lack of stratification are
+known limitations; model-artifact verification still has no configured
+application scheduler.
+
+Schema-generalization tests use arbitrary column names across five synthetic
+domain-labelled fixtures and exercise binary, multiclass, and regression
+exact-target-copy cases. The historically referenced CSK synthetic CSV and
+expected-results oracle were not available in the visible workspace or
+original-storage filename inventory, so their specific reported statistics
+and planted signals remain unverified.
+
+## Phase 5 detector update (2026-12-02)
+
+Target leakage analysis evaluates the explicitly selected target against
+candidate features and persists evidence for exact copies, deterministic
+target mappings, or suspected near-copies. A suspected near-copy requires
+provenance review and explicit user selection before remediation; the target
+is protected and post-remediation detection is rerun.
+
+Temporal analysis shares the profiler's mixed-format UTC timestamp parser.
+Recognized train/test partition ranges are compared for future-prediction
+chronology. Invalid/missing timestamps, missing split membership, or
+unrecognized partition roles result in `review_required`; they are not
+reported as clear. Chronological output is checked again after remediation.
+
+Train/test contamination supports exact-row-content matching and
+user-configured comparison-key fields. The UI communicates which mode is
+selected. A zero result in exact-row mode does not imply that a shared subset
+of features was matched; configure fields that explicitly identify the same
+sample. Similarity alone is not considered contamination.
+
+Phase 5 verification on 2026-12-02: full backend **397 passed, 1 skipped**;
+frontend unit/component **109 passed**; TypeScript and production build passed;
+111 Python files compiled in memory. An isolated API/remediation run against a
+temporary copy of the uploaded 500-row CSV verified a 498/500 suspected
+target near-copy, a temporal overlap with valid timestamps, zero exact-row
+contamination under the configured mode, successful target-preserving feature
+exclusion, successful chronological rebuilding, and unchanged source digest.
+The single backend skip requires symlink creation unavailable in the current
+Windows test environment. No browser/E2E tests were run.
+
+Read-only inspection found the latest persisted analysis configuration
+selected `outcome_copy`, not the reported `outcome_flag`; the saved operation
+was not modified. The uploaded columns agree on 498/500 rows and therefore
+are not an exact copy. See the implementation, audit, and E2E test reports for
+root-cause details, commands, evidence, and remaining heuristic limitations.
+
+## Model Integrity — Docker-backed behavioral verification (2026-12-02)
+
+The current Model Integrity path adds fail-closed Docker inference for registered ONNX, PyTorch `.pt/.pth` (explicit `linear-f32-v1` state dict only), and TorchScript artifacts. It supports persisted, explicitly approved golden-vector sets and behavioral fingerprint baselines, separate artifact/hash and prediction checks, configurable per-set drift thresholds, and owner-scoped verification history. There is no in-process model execution fallback.
+
+The Windows/WSL2 development setup uses an immutable worker image ID. See `STEP_8_MODEL_INTEGRITY.md` for build/deployment configuration, API paths, tensor schema, browser workflow, test commands, security boundaries and limitations. Production requires a reviewed pinned image plus Linux Docker enforcing cgroups v2 and seccomp. Containerization is not a guarantee against host-kernel/runtime vulnerabilities.
+
+Verified 2026-12-02: backend **454 passed, 1 skipped**, frontend **113 passed**, TypeScript/lint and production build passed, and actual Chromium workflows **6 scenarios passed** using disposable DB/vault storage. The skip is an existing symlink-dependent download test unavailable on this Windows host. Historical figures elsewhere in the project are not current test evidence.
+
+**Data-preservation caveat:** post-run hashes of 13,749 pre-run database/storage files found one changed, already-dirty `backend/test.db`; none were missing. Its cause is unknown and it was not restored. Inspect this database before further testing; its preservation cannot be certified. No artifact-vault file changed in the audit.

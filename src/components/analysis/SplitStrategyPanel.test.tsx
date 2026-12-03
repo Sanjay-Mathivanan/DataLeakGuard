@@ -16,6 +16,8 @@ const completedOperation: SplitGenerationOperation = {
   algorithm: 'sha256_seeded_row_order_v1',
   rowCount: 8,
   splitRowCounts: { train: 6, test: 2 },
+  groupAware: false,
+  groupColumns: [],
   inputFileSha256: 'source-digest',
   outputFileSha256: 'output-digest',
   outputFilename: 'generated.csv',
@@ -70,6 +72,22 @@ test('generated split requires explicit confirmation and exposes algorithm limit
 
   const confirmed = renderPanel('generated', { generationConfirmed: true });
   assert.doesNotMatch(confirmed, /disabled=""/);
+});
+
+test('group-aware split explains entity isolation and displays persisted composite group metadata', () => {
+  const configured = renderPanel('generated', { groupAware: true });
+  assert.match(configured, /keeps each configured entity key in one partition/);
+  assert.match(configured, /class stratification is not performed/);
+
+  const operation: SplitGenerationOperation = {
+    ...completedOperation,
+    groupAware: true,
+    groupColumns: ['account_ref', 'region_code'],
+    groupCount: 5,
+    testGroupCount: 2,
+  };
+  const completed = renderPanel('generated', { groupAware: true, operation });
+  assert.match(completed, /Group isolation: account_ref \+ region_code; 5 groups, 2 assigned to test/);
 });
 
 test('verified generated split summary shows persisted counts, seed and digest', () => {

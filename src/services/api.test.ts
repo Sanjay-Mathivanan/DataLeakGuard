@@ -364,7 +364,9 @@ test('analysis request with no optional columns runs exact duplicates and maps p
   await withMockFetch(async (input, init) => {
     assert.match(String(input), /\/datasets\/dataset-4\/analyze\/leakage$/);
     assert.equal(init?.method, 'POST');
-    assert.equal(init?.body, undefined);
+    const body = JSON.parse(init?.body as string);
+    // No optional columns provided, body should be empty object
+    assert.deepEqual(body, {});
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 3,
@@ -397,14 +399,14 @@ test('analysis request with no optional columns runs exact duplicates and maps p
 
 test('generated split analysis sends its operation reference and preserves backend strategy metadata', async () => {
   await withMockFetch(async (input, init) => {
-    const url = new URL(String(input), 'http://localhost');
     assert.equal(init?.method, 'POST');
-    assert.equal(url.searchParams.get('split_strategy'), 'generated');
-    assert.equal(url.searchParams.get('split_operation_id'), 'split-operation-8');
-    assert.equal(url.searchParams.get('split_column'), null);
-    assert.equal(url.searchParams.get('entity_column'), 'subject key');
-    assert.equal(url.searchParams.get('time_column'), 'observed_at');
-    assert.equal(url.searchParams.get('temporal_objective'), 'future_prediction');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.split_strategy, 'generated');
+    assert.equal(body.split_operation_id, 'split-operation-8');
+    assert.equal(body.split_column, undefined);
+    assert.equal(body.entity_column, 'subject key');
+    assert.equal(body.time_column, 'observed_at');
+    assert.equal(body.temporal_objective, 'future_prediction');
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 4,
@@ -437,14 +439,53 @@ test('generated split analysis sends its operation reference and preserves backe
   });
 });
 
+test('generated analysis rejects a backend response that did not resolve the selected split operation', async () => {
+  await withMockFetch(async (_input, init) => {
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.split_strategy, 'generated');
+    assert.equal(body.split_operation_id, 'split-operation-expected');
+    return new Response(JSON.stringify({
+      findings: [],
+      split_strategy: 'none',
+      split_configuration: { strategy: 'none' },
+    }), { status: 200 });
+  }, async () => {
+    await assert.rejects(
+      runDatasetAnalysis('dataset-4', {
+        splitStrategy: 'generated',
+        splitOperationId: 'split-operation-expected',
+      }),
+      /split strategy mismatch: requested generated, backend resolved none/
+    );
+  });
+});
+
+test('generated analysis rejects a mismatched operation ID even when strategy matches', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    findings: [],
+    split_strategy: 'generated',
+    split_configuration: {
+      split_operation_id: 'a-different-operation',
+    },
+  }), { status: 200 }), async () => {
+    await assert.rejects(
+      runDatasetAnalysis('dataset-4', {
+        splitStrategy: 'generated',
+        splitOperationId: 'selected-operation',
+      }),
+      /backend did not confirm the selected generated split/
+    );
+  });
+});
+
 test('analysis request preserves a manually selected target and no-split mode', async () => {
   await withMockFetch(async (input, init) => {
-    const url = new URL(String(input), 'http://localhost');
     assert.equal(init?.method, 'POST');
-    assert.equal(url.searchParams.get('target_column'), 'readmitted_30d');
-    assert.equal(url.searchParams.get('split_strategy'), 'none');
-    assert.equal(url.searchParams.get('entity_column'), null);
-    assert.equal(url.searchParams.get('time_column'), null);
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.target_column, 'readmitted_30d');
+    assert.equal(body.split_strategy, 'none');
+    assert.equal(body.entity_column, undefined);
+    assert.equal(body.time_column, undefined);
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 8,
@@ -526,15 +567,56 @@ test('split generation API submits explicit ratio and seed and maps persisted re
   });
 });
 
+test('split generation API forwards configured group keys without guessing columns', async () => {
+  await withMockFetch(async (_input, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      test_ratio: 0.3,
+      random_seed: 22,
+      group_columns: ['organization reference', 'cohort sequence'],
+    });
+    return new Response(JSON.stringify({
+      id: 'group-split-operation',
+      dataset_id: 'dataset-4',
+      operation_type: 'split_generation',
+      status: 'completed',
+      split_column: '__dataleakguard_split__',
+      test_ratio: 0.3,
+      random_seed: 22,
+      algorithm: 'sha256_seeded_group_order_v1',
+      row_count: 10,
+      split_row_counts: { train: 7, test: 3 },
+      group_aware: true,
+      group_columns: ['organization reference', 'cohort sequence'],
+      group_count: 4,
+      test_group_count: 1,
+      actual_test_row_ratio: 0.3,
+      input_file_sha256: 'input-hash',
+      output_file_sha256: 'output-hash',
+      output_filename: 'group-split.csv',
+    }), { status: 201 });
+  }, async () => {
+    const operation = await generateDatasetSplit('dataset-4', {
+      testRatio: 0.3,
+      randomSeed: 22,
+      groupColumns: ['organization reference', 'cohort sequence'],
+    });
+    assert.equal(operation.groupAware, true);
+    assert.deepEqual(operation.groupColumns, [
+      'organization reference',
+      'cohort sequence',
+    ]);
+  });
+});
+
 test('analysis query maps valid entity, target, temporal, and split selections to backend names', async () => {
   await withMockFetch(async (input, init) => {
-    const url = new URL(String(input), 'http://localhost');
     assert.equal(init?.method, 'POST');
-    assert.equal(url.searchParams.get('entity_column'), 'subject id');
-    assert.equal(url.searchParams.get('split_column'), 'data split');
-    assert.equal(url.searchParams.get('target_column'), 'outcome');
-    assert.equal(url.searchParams.get('time_column'), 'event date');
-    assert.equal(url.searchParams.get('temporal_objective'), 'future_prediction');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.entity_column, 'subject id');
+    assert.equal(body.split_column, 'data split');
+    assert.equal(body.target_column, 'outcome');
+    assert.equal(body.time_column, 'event date');
+    assert.equal(body.temporal_objective, 'future_prediction');
     return new Response(JSON.stringify({
       findings: [
         { ...backendFinding, finding_type: 'entity_overlap' },
@@ -557,10 +639,11 @@ test('analysis query maps valid entity, target, temporal, and split selections t
 });
 
 test('analysis request forwards confirmed generic contamination keys without fallback', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('configuration_confirmed'), 'true');
-    assert.deepEqual(url.searchParams.getAll('contamination_key_columns'), [
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.configuration_confirmed, true);
+    assert.deepEqual(body.contamination_key_columns, [
       'observation reference',
       'visit sequence',
     ]);
@@ -573,6 +656,7 @@ test('analysis request forwards confirmed generic contamination keys without fal
       split_strategy: 'existing',
       analysis_configuration: {
         configuration_confirmed: true,
+        split_column: 'partition label',
         contamination_key_columns: ['observation reference', 'visit sequence'],
       },
     }), { status: 200 });
@@ -590,12 +674,39 @@ test('analysis request forwards confirmed generic contamination keys without fal
   });
 });
 
+test('analysis request forwards explicit exact-duplicate comparison exclusions', async () => {
+  await withMockFetch(async (_input, init) => {
+    const body = JSON.parse(init?.body as string);
+    assert.deepEqual(body.duplicate_exclusion_columns, [
+      'sample token',
+      'source sequence',
+    ]);
+    return new Response(JSON.stringify({
+      findings: [],
+      split_strategy: 'none',
+      analysis_configuration: {
+        duplicate_exclusion_columns: ['sample token', 'source sequence'],
+      },
+    }), { status: 200 });
+  }, async () => {
+    const result = await runDatasetAnalysis('dataset-4', {
+      duplicateExclusionColumns: ['sample token', 'source sequence'],
+      splitStrategy: 'none',
+    });
+    assert.deepEqual(
+      result.analysisConfiguration?.duplicate_exclusion_columns,
+      ['sample token', 'source sequence'],
+    );
+  });
+});
+
 test('explicit no-split analysis preserves configured entity and timestamp selections', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('split_strategy'), 'none');
-    assert.equal(url.searchParams.get('entity_column'), 'cohort reference');
-    assert.equal(url.searchParams.get('time_column'), 'observation time');
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.split_strategy, 'none');
+    assert.equal(body.entity_column, 'cohort reference');
+    assert.equal(body.time_column, 'observation time');
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 2,
@@ -629,9 +740,10 @@ test('explicit no-split analysis preserves configured entity and timestamp selec
 });
 
 test('randomized temporal holdout skips chronology instead of reporting it as passed', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('temporal_objective'), 'randomized_holdout');
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.temporal_objective, 'randomized_holdout');
     return new Response(JSON.stringify({
       findings: [],
       split_strategy: 'existing',
@@ -655,13 +767,54 @@ test('randomized temporal holdout skips chronology instead of reporting it as pa
   });
 });
 
+test('analysis stages honor backend review, skip, and configuration statuses', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    findings: [{
+      ...backendFinding,
+      finding_type: 'entity_overlap',
+    }],
+    split_strategy: 'existing',
+    skipped_detectors: ['temporal_leakage'],
+    detector_applicability: {
+      entity_overlap: {
+        status: 'review_required',
+        reason: 'Rows with incomplete group keys were excluded.',
+      },
+      target_leakage: {
+        status: 'requires_configuration',
+        reason: 'Select a target column.',
+      },
+      temporal_leakage: {
+        status: 'skipped',
+        reason: 'No timestamp was selected.',
+      },
+      train_test_contamination: {
+        status: 'evaluated',
+      },
+    },
+  }), { status: 200 }), async () => {
+    const result = await runDatasetAnalysis('dataset-4', {
+      entityColumn: 'cohort key',
+      splitColumn: 'partition marker',
+      splitStrategy: 'existing',
+    });
+    assert.equal(result.stages[2].status, 'review_required');
+    assert.match(result.stages[2].description, /incomplete group keys/);
+    assert.equal(result.stages[3].status, 'needs_configuration');
+    assert.equal(result.stages[4].status, 'skipped');
+    assert.equal(result.stages[5].status, 'completed');
+  });
+});
+
 test('no-split analysis omits split-dependent parameters and marks those checks skipped', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('entity_column'), null);
-    assert.equal(url.searchParams.get('time_column'), null);
-    assert.equal(url.searchParams.get('target_column'), 'label');
-    assert.equal(url.searchParams.get('split_column'), null);
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    // With split_strategy: 'none' (default when not provided), split-dependent params should be omitted
+    assert.equal(body.entity_column, undefined);
+    assert.equal(body.time_column, undefined);
+    assert.equal(body.target_column, 'label');
+    assert.equal(body.split_column, undefined);
     return new Response(JSON.stringify({
       findings: [],
       split_strategy: 'none',
@@ -687,6 +840,33 @@ test('backend validation errors are surfaced and never returned as completed ana
     await assert.rejects(
       runDatasetAnalysis('dataset-4', { targetColumn: 'missing_target' }),
       /Leakage analysis failed \(400\): Target column 'missing_target' not found/
+    );
+  });
+});
+
+test('analysis rejects a backend response that does not confirm the selected target', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    findings: [],
+    split_strategy: 'none',
+    analysis_configuration: {
+      configuration_confirmed: true,
+      target_column: 'different_target',
+      entity_columns: [],
+      duplicate_exclusion_columns: [],
+      contamination_key_columns: [],
+      split_column: null,
+      time_column: null,
+      temporal_objective: null,
+    },
+    detector_applicability: {},
+  }), { status: 200 }), async () => {
+    await assert.rejects(
+      runDatasetAnalysis('dataset-4', {
+        targetColumn: 'selected_target',
+        splitStrategy: 'none',
+        configurationConfirmed: true,
+      }),
+      /configuration mismatch.*target_column/i
     );
   });
 });

@@ -11,3 +11,4 @@ class EvidenceResponse(BaseModel):
     source_file: Optional[str] = None
     source_file_sha256: Optional[str] = None
     detector_evidence: Optional[Dict[str, Any]] = None
+    evidence_validation: Optional[Dict[str, Any]] = None

@@ -37,9 +37,19 @@ def test_contamination_quarantine_uses_source_indices_after_split_filtering(clie
     dataset_id = _upload_dataset(client, "contamination row indices", dataframe)
 
     analysis = client.post(
-        f"/api/v1/datasets/{dataset_id}/analyze/leakage?split_column=split"
+        f"/api/v1/datasets/{dataset_id}/analyze/leakage",
+        params=[
+            ("split_column", "split"),
+            ("contamination_key_columns", "sample"),
+            ("contamination_key_columns", "feature"),
+        ],
     )
     assert analysis.status_code == 200
+    applicability = analysis.json()["detector_applicability"][
+        "train_test_contamination"
+    ]
+    assert applicability["status"] == "review_required"
+    assert applicability["missing_split_membership_rows"] == 2
     finding = next(
         finding
         for finding in analysis.json()["findings"]

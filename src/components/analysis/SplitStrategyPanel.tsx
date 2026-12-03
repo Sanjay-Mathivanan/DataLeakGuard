@@ -8,6 +8,7 @@ interface SplitStrategyPanelProps {
   onStrategyChange: (strategy: SplitStrategy) => void;
   testRatio: number;
   randomSeed: number;
+  groupAware?: boolean;
   onTestRatioChange: (value: number) => void;
   onRandomSeedChange: (value: number) => void;
   generationConfirmed: boolean;
@@ -31,7 +32,7 @@ const strategyOptions: Array<{
   {
     id: 'generated',
     title: 'Generate a separate split copy',
-    description: 'Create a deterministic row-level train/test copy without changing the uploaded original.',
+    description: 'Create a deterministic train/test copy without changing the uploaded original.',
   },
   {
     id: 'none',
@@ -45,6 +46,7 @@ export const SplitStrategyPanel: React.FC<SplitStrategyPanelProps> = ({
   onStrategyChange,
   testRatio,
   randomSeed,
+  groupAware = false,
   onTestRatioChange,
   onRandomSeedChange,
   generationConfirmed,
@@ -135,8 +137,9 @@ export const SplitStrategyPanel: React.FC<SplitStrategyPanelProps> = ({
           </label>
         </div>
         <p className="text-[11px] leading-4 text-amber-900">
-          This is a reproducible row-level split. It is not stratified or group-aware; rows for the same
-          person/entity may be assigned to different partitions. Review the seed and ratio before generating.
+          {groupAware
+            ? 'This reproducible group-aware split keeps each configured entity key in one partition. The requested row ratio is approximate because groups remain intact; class stratification is not performed.'
+            : 'This is a reproducible row-level split. It is not stratified or group-aware; rows sharing an entity may be assigned to different partitions. Review the seed and ratio before generating.'}
         </p>
         <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
           <input
@@ -170,6 +173,12 @@ export const SplitStrategyPanel: React.FC<SplitStrategyPanelProps> = ({
               Operation {operation.id}; {operation.rowCount} rows; {operation.splitRowCounts.train ?? 0} train /
               {' '}{operation.splitRowCounts.test ?? 0} test; seed {operation.randomSeed}; {operation.reused ? 'reused verified output' : 'new output'}.
             </p>
+            {operation.groupAware && (
+              <p className="mt-1">
+                Group isolation: {operation.groupColumns.join(' + ')}; {operation.groupCount} groups,
+                {' '}{operation.testGroupCount} assigned to test.
+              </p>
+            )}
             <p className="mt-1 break-all">Output SHA-256: {operation.outputFileSha256}</p>
           </div>
         )}

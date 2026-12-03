@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import random
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from app.services.repair_quarantine_utils import (
 
 GENERATED_SPLIT_COLUMN = "__dataleakguard_split__"
 SPLIT_ALGORITHM = "sha256_seeded_row_order_v1"
+GROUP_SPLIT_ALGORITHM = "sha256_seeded_group_order_v1"
 _SPLIT_LABELS = {
     "train": "train",
     "training": "train",
@@ -123,6 +124,122 @@ def _row_order_key(seed: int, row_index: int) -> bytes:
     return hashlib.sha256(f"{seed}:{row_index}".encode("ascii")).digest()
 
 
+def _normalized_group_columns(group_columns: list[str] | None) -> list[str]:
+    if group_columns is None:
+        return []
+    if not isinstance(group_columns, list) or not group_columns:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="group_columns must contain at least one configured column",
+        )
+    normalized = [
+        value.strip() if isinstance(value, str) else ""
+        for value in group_columns
+    ]
+    if (
+        any(not value for value in normalized)
+        or len(set(normalized)) != len(normalized)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="group_columns must contain unique, non-empty column names",
+        )
+    return normalized
+
+
+def _canonical_group_keys(
+    frame: pd.DataFrame,
+    group_columns: list[str],
+) -> list[str]:
+    missing_columns = [column for column in group_columns if column not in frame.columns]
+    if missing_columns:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Configured group column(s) do not exist in the dataset: "
+                + ", ".join(missing_columns)
+            ),
+        )
+
+    keys: list[str] = []
+    for position in range(len(frame)):
+        components: list[str] = []
+        for column in group_columns:
+            value = frame[column].iloc[position]
+            if pd.isna(value) or not str(value).strip():
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        "Group-aware splitting requires non-missing, non-blank "
+                        f"values in configured group column '{column}'"
+                    ),
+                )
+            components.append(str(value).strip())
+        keys.append(
+            json.dumps(
+                components,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        )
+    return keys
+
+
+def _choose_group_test_keys(
+    row_group_keys: list[str],
+    *,
+    test_ratio: float,
+    random_seed: int,
+) -> tuple[set[str], dict[str, int]]:
+    """Choose complete groups with a deterministic, row-count-aware heuristic."""
+    group_sizes = Counter(row_group_keys)
+    groups = list(group_sizes)
+    if len(groups) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="At least two distinct groups are required for group-aware splitting",
+        )
+    if len(groups) == len(row_group_keys):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "The configured group key uniquely identifies every row and "
+                "cannot provide group isolation"
+            ),
+        )
+
+    ranked = sorted(
+        groups,
+        key=lambda key: (
+            hashlib.sha256(f"{random_seed}:{key}".encode("utf-8")).digest(),
+            key,
+        ),
+    )
+    total_rows = len(row_group_keys)
+    target_rows = total_rows * test_ratio
+    first_group = min(
+        ranked,
+        key=lambda key: abs(group_sizes[key] - target_rows),
+    )
+    selected = {first_group}
+    selected_rows = group_sizes[first_group]
+    current_error = abs(selected_rows - target_rows)
+    for key in ranked:
+        if key == first_group or selected_rows + group_sizes[key] >= total_rows:
+            continue
+        candidate_error = abs(selected_rows + group_sizes[key] - target_rows)
+        if candidate_error < current_error:
+            selected.add(key)
+            selected_rows += group_sizes[key]
+            current_error = candidate_error
+
+    return selected, {
+        "group_count": len(groups),
+        "test_group_count": len(selected),
+        "test_row_count": selected_rows,
+    }
+
+
 def _read_original(dataset: models.Dataset) -> tuple[Path, pd.DataFrame, str]:
     original_path = get_and_validate_original_path(dataset)
     actual_hash = compute_file_sha256(original_path)
@@ -156,8 +273,9 @@ def generate_split_output(
     test_ratio: float,
     random_seed: int,
     db: Session,
+    group_columns: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Write a separate deterministic row-level train/test split copy."""
+    """Write a separate deterministic row-level or configured group split copy."""
     if dataset.format.upper() not in {"CSV", "XLSX"}:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -178,6 +296,40 @@ def generate_split_output(
             ),
         )
 
+    normalized_group_columns = _normalized_group_columns(group_columns)
+    if normalized_group_columns:
+        row_group_keys = _canonical_group_keys(
+            original_frame,
+            normalized_group_columns,
+        )
+        test_groups, group_summary = _choose_group_test_keys(
+            row_group_keys,
+            test_ratio=test_ratio,
+            random_seed=random_seed,
+        )
+        split_values = [
+            "test" if key in test_groups else "train"
+            for key in row_group_keys
+        ]
+        test_count = group_summary["test_row_count"]
+        algorithm = GROUP_SPLIT_ALGORITHM
+    else:
+        row_group_keys = []
+        group_summary = {}
+        test_groups = set()
+        row_count = len(original_frame)
+        test_count = min(max(int(row_count * test_ratio + 0.5), 1), row_count - 1)
+        ordered_indices = sorted(
+            range(row_count),
+            key=lambda index: (_row_order_key(random_seed, index), index),
+        )
+        test_indices = set(ordered_indices[:test_count])
+        split_values = [
+            "test" if index in test_indices else "train"
+            for index in range(row_count)
+        ]
+        algorithm = SPLIT_ALGORITHM
+
     # Idempotently reuse the same completed output when the source and settings
     # match and its stored bytes still verify.
     existing_operations = db.query(models.RepairRecord).filter(
@@ -192,8 +344,9 @@ def generate_split_output(
             and isinstance(metadata, dict)
             and metadata.get("test_ratio") == test_ratio
             and metadata.get("random_seed") == random_seed
-            and metadata.get("algorithm") == SPLIT_ALGORITHM
+            and metadata.get("algorithm") == algorithm
             and metadata.get("split_column") == GENERATED_SPLIT_COLUMN
+            and metadata.get("group_columns", []) == normalized_group_columns
             and _valid_completed_output(operation)
         ):
             return _split_operation_response(
@@ -202,16 +355,6 @@ def generate_split_output(
             )
 
     row_count = len(original_frame)
-    test_count = min(max(int(row_count * test_ratio + 0.5), 1), row_count - 1)
-    ordered_indices = sorted(
-        range(row_count),
-        key=lambda index: (_row_order_key(random_seed, index), index),
-    )
-    test_indices = set(ordered_indices[:test_count])
-    split_values = [
-        "test" if index in test_indices else "train"
-        for index in range(row_count)
-    ]
     generated_frame = original_frame.copy()
     generated_frame[GENERATED_SPLIT_COLUMN] = split_values
     split_counts = {
@@ -223,10 +366,14 @@ def generate_split_output(
         "split_column": GENERATED_SPLIT_COLUMN,
         "test_ratio": float(test_ratio),
         "random_seed": int(random_seed),
-        "algorithm": SPLIT_ALGORITHM,
+        "algorithm": algorithm,
         "row_count": row_count,
         "split_row_counts": split_counts,
-        "group_aware": False,
+        "group_aware": bool(normalized_group_columns),
+        "group_columns": normalized_group_columns,
+        "group_count": group_summary.get("group_count"),
+        "test_group_count": group_summary.get("test_group_count"),
+        "actual_test_row_ratio": test_count / row_count,
         "stratified": False,
         "source_filename": dataset.storage_filename,
         "source_sha256": input_hash,
@@ -310,6 +457,11 @@ def _split_operation_response(
         "algorithm": metadata.get("algorithm"),
         "row_count": metadata.get("row_count"),
         "split_row_counts": metadata.get("split_row_counts", {}),
+        "group_aware": bool(metadata.get("group_aware", False)),
+        "group_columns": metadata.get("group_columns", []),
+        "group_count": metadata.get("group_count"),
+        "test_group_count": metadata.get("test_group_count"),
+        "actual_test_row_ratio": metadata.get("actual_test_row_ratio"),
         "input_file_sha256": operation.input_file_sha256,
         "output_file_sha256": operation.output_file_sha256,
         "output_filename": operation.output_filename,
@@ -349,10 +501,20 @@ def load_generated_split_frame(
             detail="Generated split output is missing or failed SHA-256 verification",
         )
     metadata = operation.operation_metadata
+    if not isinstance(metadata, dict):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Generated split metadata is invalid",
+        )
+    group_aware = metadata.get("group_aware", False)
+    group_columns = metadata.get("group_columns", [])
+    expected_algorithm = GROUP_SPLIT_ALGORITHM if group_aware else SPLIT_ALGORITHM
     if (
-        not isinstance(metadata, dict)
-        or metadata.get("algorithm") != SPLIT_ALGORITHM
+        metadata.get("algorithm") != expected_algorithm
         or metadata.get("split_column") != GENERATED_SPLIT_COLUMN
+        or not isinstance(group_columns, list)
+        or any(not isinstance(column, str) for column in group_columns)
+        or bool(group_columns) != bool(group_aware)
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -377,6 +539,28 @@ def load_generated_split_frame(
             status_code=status.HTTP_409_CONFLICT,
             detail="Generated split row counts do not match persisted operation metadata",
         )
+    if group_aware:
+        normalized_group_columns = _normalized_group_columns(group_columns)
+        group_keys = _canonical_group_keys(original_frame, normalized_group_columns)
+        output_group_keys = _canonical_group_keys(frame, normalized_group_columns)
+        if group_keys != output_group_keys:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Generated split group keys do not preserve source row order",
+            )
+        memberships: dict[str, set[str]] = {}
+        for group_key, partition in zip(group_keys, frame[GENERATED_SPLIT_COLUMN]):
+            memberships.setdefault(group_key, set()).add(str(partition).strip().casefold())
+        if any(len(partitions) != 1 for partitions in memberships.values()):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Generated split output assigns a configured group to multiple partitions",
+            )
+        if len(memberships) != metadata.get("group_count"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Generated split group count does not match persisted metadata",
+            )
     if metadata.get("source_sha256") != current_input_hash:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

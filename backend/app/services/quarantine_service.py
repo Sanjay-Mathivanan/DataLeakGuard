@@ -1,5 +1,6 @@
 import os
 import hashlib
+from datetime import datetime, timezone
 import pandas as pd
 from pathlib import Path
 from typing import Tuple, Optional, List, Dict, Any
@@ -363,5 +364,5 @@ def _create_quarantine_info(
         "affected_row_count": quarantined_row_count,
         "source_file": dataset.storage_filename,
         "quarantine_file": quarantine_filename,
-        "quarantine_timestamp": pd.Timestamp.utcnow().isoformat()
+        "quarantine_timestamp": datetime.now(timezone.utc).isoformat()
     }

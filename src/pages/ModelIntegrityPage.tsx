@@ -12,13 +12,14 @@ import {
   Info,
   Layers,
   FileCode,
-  Check
+  Check,
+  AlertCircle
 } from 'lucide-react';
 import { Model } from '../types';
-import { downloadModelArtifact, getModels, uploadModelArtifact, verifyModel } from '../services/api';
-import { StatusBadge } from '../components/common/StatusBadge';
+import { downloadModelArtifact, getModels, getModelChecks, ModelByteCheck, uploadModelArtifact, verifyModel } from '../services/api';
 import { TableSkeleton } from '../components/common/LoadingSkeleton';
 import { useToast } from '../context/ToastContext';
+import { ModelBehaviorPanel } from '../components/model/ModelBehaviorPanel';
 
 export const ModelIntegrityPage: React.FC = () => {
   const { success, warning, error, info } = useToast();
@@ -26,7 +27,9 @@ export const ModelIntegrityPage: React.FC = () => {
   const [selectedModel, setSelectedModel] = useState<Model | null>(null);
   const [loading, setLoading] = useState(true);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [verificationFeedback, setVerificationFeedback] = useState<string | null>(null);
+  const [checks, setChecks] = useState<ModelByteCheck[]>([]);
+  const [historyError, setHistoryError] = useState(false);
+  const [listError, setListError] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
   const [artifactFile, setArtifactFile] = useState<File | null>(null);
@@ -42,6 +45,8 @@ export const ModelIntegrityPage: React.FC = () => {
         if (data.length > 0) {
           setSelectedModel(data[0]);
         }
+      } catch {
+        setListError(true);
       } finally {
         setLoading(false);
       }
@@ -49,21 +54,29 @@ export const ModelIntegrityPage: React.FC = () => {
     load();
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    setChecks([]);
+    setHistoryError(false);
+    if (selectedModel) getModelChecks(selectedModel.id)
+      .then(rows => { if (active) setChecks(rows); })
+      .catch(() => { if (active) setHistoryError(true); });
+    return () => { active = false; };
+  }, [selectedModel]);
+
   const handleVerify = async (modelId: string) => {
     setIsVerifying(true);
-    setVerificationFeedback(null);
     try {
       const result = await verifyModel(modelId);
-      setVerificationFeedback(result.message);
       if (result.verified) {
-        success('Verification Succeeded', result.message);
+        success('File hash matches', 'No behavioral checks were run.');
       } else {
-        warning('Verification Alert', result.message);
+        warning('File hash check did not pass', result.reason ?? 'Stored bytes differ from the registered hash.');
       }
       const updatedList = await getModels();
       setModels(updatedList);
       const updatedCurrent = updatedList.find((m) => m.id === modelId);
-      if (updatedCurrent) setSelectedModel(updatedCurrent);
+      if (updatedCurrent) setSelectedModel(current => current?.id === modelId ? updatedCurrent : current);
     } catch {
       error('Verification Error', 'Failed to communicate with verification node.');
     } finally {
@@ -102,6 +115,18 @@ export const ModelIntegrityPage: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
+      {/* Disclaimer Banner */}
+      <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+        <div className="text-sm text-amber-800">
+          <p className="font-semibold">Verification scope:</p>
+          <p className="mt-1">
+            File hash checks and behavioral checks are separate. Inference requires the restricted Docker worker.
+            Missing configuration or failed execution never counts as verified.
+          </p>
+        </div>
+      </div>
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -112,7 +137,7 @@ export const ModelIntegrityPage: React.FC = () => {
             Model Integrity & Fingerprinting
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Register artifacts and verify their persisted SHA-256 hashes. Behavioral model checks are not configured.
+            Register artifacts, check SHA-256, and verify real predictions against explicitly approved baselines.
           </p>
         </div>
 
@@ -126,6 +151,7 @@ export const ModelIntegrityPage: React.FC = () => {
       </div>
 
       {/* Model Table */}
+      {listError && <p role="alert">Could not load registered models. Refresh to retry.</p>}
       {loading ? (
         <TableSkeleton rows={4} />
       ) : (
@@ -148,7 +174,7 @@ export const ModelIntegrityPage: React.FC = () => {
                   <th className="px-5 py-3 font-semibold">Format</th>
                   <th className="px-5 py-3 font-semibold">SHA-256 Checksum</th>
                   <th className="px-5 py-3 font-semibold">Status</th>
-                  <th className="px-5 py-3 font-semibold">Last Verified</th>
+                  <th className="px-5 py-3 font-semibold">Last file check</th>
                   <th className="px-5 py-3 font-semibold text-right">Action</th>
                 </tr>
               </thead>
@@ -180,7 +206,8 @@ export const ModelIntegrityPage: React.FC = () => {
                         {m.sha256}
                       </td>
                       <td className="px-5 py-3 whitespace-nowrap">
-                        <StatusBadge status={m.status} size="sm" />
+                        <span>File: {m.artifactIntegrity}</span><br />
+                        <span>File-only overall: {m.overall}</span>
                       </td>
                       <td className="px-5 py-3 text-slate-500 font-mono text-[11px] whitespace-nowrap">
                         {m.lastVerified}
@@ -232,7 +259,7 @@ export const ModelIntegrityPage: React.FC = () => {
                   {selectedModel.name}
                 </h3>
               </div>
-              <StatusBadge status={selectedModel.status} size="sm" />
+              <span>{selectedModel.overall}</span>
             </div>
 
             <div className="space-y-2 text-xs">
@@ -278,7 +305,7 @@ export const ModelIntegrityPage: React.FC = () => {
               className="w-full py-2.5 px-4 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white transition-colors flex items-center justify-center gap-2 shadow-xs"
             >
               <RotateCcw className={`w-3.5 h-3.5 ${isVerifying ? 'animate-spin' : ''}`} />
-              <span>{isVerifying ? 'Executing Verification...' : 'Run Integrity Verification'}</span>
+              <span>{isVerifying ? 'Checking bytes...' : 'Verify file SHA-256'}</span>
             </button>
           </div>
 
@@ -299,24 +326,26 @@ export const ModelIntegrityPage: React.FC = () => {
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-mono text-slate-500">Check 01</span>
-                    {selectedModel.sha256 === selectedModel.referenceHash ? (
+                    {selectedModel.artifactIntegrity === 'PASS' ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    ) : (
+                    ) : selectedModel.artifactIntegrity === 'FAIL' ? (
                       <XCircle className="w-4 h-4 text-rose-600" />
-                    )}
+                    ) : null}
                   </div>
-                  <h4 className="text-xs font-semibold text-slate-900">File Hash Match</h4>
+                  <h4 className="text-xs font-semibold text-slate-900">Last recorded file hash check</h4>
                   <p className="text-[11px] text-slate-600 leading-normal">
-                    {selectedModel.sha256 === selectedModel.referenceHash
-                      ? 'SHA-256 binary hash matches stored baseline.'
-                      : 'Binary modified! Hash mismatch indicates altered weights.'}
+                    {selectedModel.artifactIntegrity}
                   </p>
                 </div>
 
               </div>
 
               <div className="pt-2 text-xs text-slate-600">
-                Behavioral fingerprinting, golden-vector execution, and model inference are not configured.
+                <h4>File check history (latest 50)</h4>
+                {historyError && <p role="alert">Could not load check history.</p>}
+                {checks.filter(c => c.artifact_id === selectedModel.id).map(c =>
+                  <p key={c.id}>{c.checked_at} · {c.artifact_integrity} · Overall: {c.overall}</p>)}
+                These are file-only checks. Behavioral verification is shown separately below.
               </div>
             </div>
 
@@ -331,6 +360,8 @@ export const ModelIntegrityPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {selectedModel && <ModelBehaviorPanel key={selectedModel.id} model={selectedModel} models={models} />}
 
       {/* Upload Model Modal */}
       {uploadModalOpen && (

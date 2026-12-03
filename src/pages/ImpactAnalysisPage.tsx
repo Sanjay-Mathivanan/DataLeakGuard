@@ -8,7 +8,8 @@ import {
   ShieldCheck,
   FileText,
   BarChart2,
-  CheckCircle2
+  CheckCircle2,
+  AlertCircle
 } from 'lucide-react';
 import { getDatasets, getImpactAnalysis } from '../services/api';
 import { ImpactAnalysis } from '../types';
@@ -48,6 +49,19 @@ export const ImpactAnalysisPage: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
+      {/* Disclaimer Banner */}
+      <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+        <div className="text-sm text-amber-800">
+          <p className="font-semibold">Simulation Notice:</p>
+          <p className="mt-1">
+            This page displays <strong>simulated impact analysis data</strong> for demonstration purposes.
+            Findings and operation counts are persisted, but model performance evaluation and accuracy
+            inflation calculations are <strong>not implemented as backend workflows</strong> in this deployment.
+          </p>
+        </div>
+      </div>
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -132,17 +146,17 @@ export const ImpactAnalysisPage: React.FC = () => {
               <span className="text-xs font-semibold text-slate-700">{m.metric}</span>
               <div className="mt-2 flex items-baseline justify-between">
                 <span className="text-lg font-bold font-mono text-slate-900 tabular-nums">
-                  {m.corrected.toFixed(1)}%
+                  {m.corrected}
                 </span>
                 <span className="text-xs font-mono text-rose-600 tabular-nums line-through opacity-70">
-                  {m.contaminated.toFixed(1)}%
+                  {m.contaminated}
                 </span>
               </div>
             </div>
 
             <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-mono">
-              <span className="text-slate-500">Inflation Delta:</span>
-              <span className="text-amber-700 font-bold tabular-nums">+{m.difference.toFixed(1)} pp</span>
+              <span className="text-slate-500">Delta:</span>
+              <span className="text-amber-700 font-bold tabular-nums">{m.difference >= 0 ? '+' : ''}{m.difference}</span>
             </div>
           </div>
         ))}

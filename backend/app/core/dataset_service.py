@@ -69,6 +69,8 @@ def create_dataset_from_upload(
     """
     Handle upload: store file, compute hash, profile, create Dataset record.
     """
+    if owner_user_id is None:
+        raise ValueError("owner_user_id is required for dataset creation")
     validate_upload_file(original_filename, dataset_type, format)
 
     # Store file and get metadata

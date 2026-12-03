@@ -22,13 +22,20 @@ def _frame(dataset: models.Dataset) -> pd.DataFrame:
     return pd.read_csv(path) if dataset.format.upper() == "CSV" else pd.read_excel(path)
 
 
+def _missing_ratio(s: pd.Series) -> float:
+    """Calculate missing value ratio, treating empty series as 100% missing."""
+    if len(s) == 0:
+        return 1.0
+    return float(s.isna().mean())
+
+
 def distribution_metrics(reference: models.Dataset, comparison: models.Dataset) -> dict[str, Any]:
     left, right = _frame(reference), _frame(comparison)
     result: dict[str, Any] = {}
     for column in sorted(set(left.columns) | set(right.columns)):
         l = left[column] if column in left else pd.Series(dtype="object")
         r = right[column] if column in right else pd.Series(dtype="object")
-        missing_delta = float(l.isna().mean() - r.isna().mean())
+        missing_delta = _missing_ratio(l) - _missing_ratio(r)
         if pd.api.types.is_numeric_dtype(l) and pd.api.types.is_numeric_dtype(r):
             values = pd.concat([pd.to_numeric(l, errors="coerce"), pd.to_numeric(r, errors="coerce")]).dropna()
             if values.empty:
@@ -406,13 +413,26 @@ def report_csv(payload: dict[str, Any]) -> bytes:
     return output.getvalue().encode("utf-8")
 
 
-def report_pdf(title: str, payload: dict[str, Any]) -> bytes:
-    """Create a small dependency-free, paginated text PDF from the persisted snapshot."""
-    lines = [title, f"Generated: {payload.get('generated_at', 'Unavailable')}", ""]
-    lines.extend(
-        f"{path}: {json.dumps(value, ensure_ascii=False, default=str)}"
-        for path, value in _flatten_report(payload)
-    )
+def report_pdf(title: str, payload: Any) -> bytes:
+    """Create a small dependency-free, paginated text PDF from a report snapshot.
+
+    Legacy report records may contain a null or non-object JSON value. Treat
+    those as unavailable persisted content rather than failing the download or
+    inventing report metrics.
+    """
+    safe_title = title.strip() if isinstance(title, str) else ""
+    safe_title = safe_title or "DataLeakGuard-CV Report"
+    safe_payload = payload if isinstance(payload, dict) else {}
+    generated_at = safe_payload.get("generated_at", "Unavailable")
+    report_items = list(_flatten_report(safe_payload))
+    lines = [safe_title, f"Generated: {generated_at}", ""]
+    if report_items:
+        lines.extend(
+            f"{path}: {json.dumps(value, ensure_ascii=False, default=str)}"
+            for path, value in report_items
+        )
+    else:
+        lines.append("No persisted report content is available.")
     wrapped: list[str] = []
     for line in lines:
         wrapped.extend(textwrap.wrap(str(line), width=92) or [""])

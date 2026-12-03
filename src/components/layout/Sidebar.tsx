@@ -31,6 +31,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { label: 'Datasets & Integrity Workflows', to: '/datasets', icon: Database },
     { label: 'Model Integrity', to: '/model-integrity', icon: Cpu },
     { label: 'Inference Provenance', to: '/inference-provenance', icon: KeyRound },
+    { label: 'Model Evaluation', to: '/model-evaluation', icon: BarChart2 },
     { label: 'Distribution Shift', to: '/distribution-shift', icon: GitCompare },
     { label: 'Partition Distribution', to: '/distribution-analysis', icon: BarChart2 },
     { label: 'Impact Analysis', to: '/impact-analysis', icon: TrendingDown },

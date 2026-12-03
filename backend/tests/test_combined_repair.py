@@ -105,6 +105,8 @@ def generate(client, dataset_id, finding_ids):
         return preview_response
     preview_data = preview_response.json()
     token = preview_data.get("preview_token")
+    print(f"Preview token: {token}")
+    print(f"Preview data: {preview_data}")
     if not token:
         return preview_response
     return client.post(
@@ -189,6 +191,8 @@ def test_combined_repair_write_failure_leaves_no_partial_output_or_operation(
         combined_dataset["dataset_id"],
         combined_dataset["finding_ids"],
     )
+    print(f"Response status: {response.status_code}")
+    print(f"Response body: {response.text}")
     assert response.status_code == 500
     assert combined_dataset["original"].read_bytes() == original_before
     assert list(combined_dataset["processed_dir"].iterdir()) == []
@@ -252,7 +256,13 @@ def test_combined_repair_applies_two_findings_once_and_is_idempotent(combined_da
         "duplicate_rows_removed": 2,
     }
     assert metadata["evidence_reference_finding_ids"] == sorted(finding_ids)
-    assert len(metadata["preview_token"]) == 64
+    # preview_token is now composite: hash|timestamp
+    token_parts = metadata["preview_token"].split("|")
+    assert len(token_parts) == 2
+    assert len(token_parts[0]) == 64  # hash part
+    # timestamp part should be valid ISO format
+    from datetime import datetime
+    datetime.fromisoformat(token_parts[1])
     assert metadata["affected_row_indices_preview"] == [2, 4]
     assert metadata["affected_row_indices_count"] == 2
     assert metadata["affected_row_indices_truncated"] is False
@@ -418,7 +428,10 @@ def test_combined_repair_matches_split_analysis_duplicate_evidence(
 
     analysis = client.post(
         f"/api/v1/datasets/{dataset_id}/analyze/leakage",
-        params={"split_column": "split"},
+        params={
+            "split_column": "split",
+            "duplicate_exclusion_columns": ["id"],
+        },
     )
     assert analysis.status_code == 200, analysis.text
     exact_findings = [
@@ -436,7 +449,10 @@ def test_combined_repair_matches_split_analysis_duplicate_evidence(
     # findings while retaining their hash configuration.
     repeated_analysis = client.post(
         f"/api/v1/datasets/{dataset_id}/analyze/leakage",
-        params={"split_column": "split"},
+        params={
+            "split_column": "split",
+            "duplicate_exclusion_columns": ["id"],
+        },
     )
     assert repeated_analysis.status_code == 200, repeated_analysis.text
     repeated_exact_findings = [

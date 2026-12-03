@@ -169,6 +169,12 @@ def test_upload_reader_stops_after_crossing_limit():
 def test_upload_commit_failure_removes_only_unreferenced_new_file(test_db, monkeypatch):
     db = db_session.TestingSessionLocal()
     try:
+        # Get the test user created by the fixture
+        from app.db.models import User
+        test_user = db.query(User).filter(User.email == "test-owner@example.test").first()
+        assert test_user is not None
+        owner_user_id = test_user.id
+
         existing_dataset = create_dataset_from_upload(
             db,
             name="existing dataset",
@@ -177,6 +183,7 @@ def test_upload_commit_failure_removes_only_unreferenced_new_file(test_db, monke
             description="preserved dataset",
             file_content=b"name\nExisting\n",
             original_filename="existing.csv",
+            owner_user_id=owner_user_id,
         )
         existing_path = ORIGINAL_DIR / existing_dataset.storage_filename
         existing_files = set(ORIGINAL_DIR.iterdir())
@@ -194,6 +201,7 @@ def test_upload_commit_failure_removes_only_unreferenced_new_file(test_db, monke
                 description="must not leave an orphan",
                 file_content=b"name\nNew\n",
                 original_filename="new.csv",
+                owner_user_id=owner_user_id,
             )
 
         assert set(ORIGINAL_DIR.iterdir()) == existing_files
@@ -206,6 +214,11 @@ def test_upload_commit_failure_removes_only_unreferenced_new_file(test_db, monke
 def test_upload_does_not_remove_file_if_commit_persisted_before_raising(test_db, monkeypatch):
     db = db_session.TestingSessionLocal()
     try:
+        from app.db.models import User
+        test_user = db.query(User).filter(User.email == "test-owner@example.test").first()
+        assert test_user is not None
+        owner_user_id = test_user.id
+
         original_commit = db.commit
 
         def commit_then_raise():
@@ -222,6 +235,7 @@ def test_upload_does_not_remove_file_if_commit_persisted_before_raising(test_db,
                 description="the referenced file must remain",
                 file_content=b"name\nPersisted\n",
                 original_filename="persisted.csv",
+                owner_user_id=owner_user_id,
             )
 
         persisted = (
@@ -239,6 +253,11 @@ def test_upload_profiling_failure_does_not_leave_an_orphan(test_db, monkeypatch)
     db = db_session.TestingSessionLocal()
     existing_files = set(ORIGINAL_DIR.iterdir())
     try:
+        from app.db.models import User
+        test_user = db.query(User).filter(User.email == "test-owner@example.test").first()
+        assert test_user is not None
+        owner_user_id = test_user.id
+
         def fail_profile(storage_path):
             raise RuntimeError("simulated profiling failure")
 
@@ -252,6 +271,7 @@ def test_upload_profiling_failure_does_not_leave_an_orphan(test_db, monkeypatch)
                 description="must not leave an orphan",
                 file_content=b"name\nNew\n",
                 original_filename="profile-failure.csv",
+                owner_user_id=owner_user_id,
             )
 
         assert set(ORIGINAL_DIR.iterdir()) == existing_files
@@ -264,6 +284,11 @@ def test_upload_preserves_new_file_if_database_reference_cannot_be_checked(test_
     db = db_session.TestingSessionLocal()
     existing_files = set(ORIGINAL_DIR.iterdir())
     try:
+        from app.db.models import User
+        test_user = db.query(User).filter(User.email == "test-owner@example.test").first()
+        assert test_user is not None
+        owner_user_id = test_user.id
+
         def fail_commit():
             raise RuntimeError("simulated database commit failure")
 
@@ -282,6 +307,7 @@ def test_upload_preserves_new_file_if_database_reference_cannot_be_checked(test_
                 description="preserve if persistence is uncertain",
                 file_content=b"name\nNew\n",
                 original_filename="uncertain.csv",
+                owner_user_id=owner_user_id,
             )
 
         new_files = set(ORIGINAL_DIR.iterdir()) - existing_files

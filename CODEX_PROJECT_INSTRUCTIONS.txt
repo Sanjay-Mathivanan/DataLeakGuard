@@ -169,3 +169,22 @@ At the end of every task, report:
 10. Manual testing instructions.
 
 These instructions are mandatory for every new Codex task in this repository.
+
+---
+
+## STEP 3 Completion Record (2026-11-28)
+
+All 8 historical bugs from the Audit Report have been fixed:
+
+1. **Host mismatch** (`127.0.0.1` vs `localhost`) — Canonical `localhost` origin; removed `127.0.0.1:3000` from CORS
+2. **`AUTH_COOKIE_SECURE` default `false`** — Default changed to `True` with dev override in `.env.local`
+3. **Rate-limit storage `memory://` no warning** — Explicit security warnings added for production
+4. **Missing FK constraints on `RepairRecord`** — Added FKs via migration `add_repair_record_foreign_keys.py`
+5. **Mock pages as authoritative** — Added "Simulation Notice" banners to 5 pages
+6. **Fake PDF download on Reports** — Replaced with JSON/HTML/CSV dropdown
+7. **Large JS bundle (991 kB)** — Code splitting via `manualChunks` in `vite.config.ts`
+8. **Vite `__dirname` deprecation** — Replaced with `import.meta.dirname` via `fileURLToPath`
+
+**Verification:** 326 backend tests passed, 100 frontend tests passed, TypeScript check passed, production build passed.
+
+Reference: `README.md` "STEP 3: Fix 8 Historical Bugs" section for full details.

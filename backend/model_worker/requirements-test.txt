@@ -1,0 +1,5 @@
+# Optional, trusted-fixture test environment only. Keep ML runtimes out of FastAPI.
+# Install the CPU build of torch from the PyTorch CPU wheel index.
+onnx==1.20.1
+onnxruntime==1.32.0
+torch==2.10.0

@@ -1,5 +1,6 @@
 /** Authenticated API service for the DataLeakGuard-CV FastAPI backend. */
 
+import { getCsrfToken } from './csrf';
 import {
   Dataset,
   PersistedFinding,
@@ -30,7 +31,13 @@ import {
   PersistedReportContent,
   PersistedReportDataset,
   PersistedReportImpact,
-  Activity
+  Activity,
+  ModelEvaluation,
+  ModelEvaluationComparison,
+  ModelEvaluationCreateRequest,
+  EvaluationType,
+  EvaluationStatus,
+  EvaluationMetrics
 } from '../types';
 
 const toCamelCase = (obj: any): any => {
@@ -48,15 +55,21 @@ const toCamelCase = (obj: any): any => {
   }, {});
 };
 
+const toSnakeCase = (obj: any): any => {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) {
+    return obj.map(toSnakeCase);
+  }
+  return Object.keys(obj).reduce((acc, key) => {
+    const snakeKey = key.replace(/([A-Z])/g, (_, character) => `_${character.toLowerCase()}`);
+    // @ts-ignore
+    acc[snakeKey] = toSnakeCase((obj as any)[key]);
+    return acc;
+  }, {});
+};
+
 const getApiBaseUrl = (): string =>
   (import.meta.env?.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '');
-
-const getCookie = (name: string): string | null => {
-  if (typeof document === 'undefined') return null;
-  const prefix = `${name}=`;
-  const item = document.cookie.split('; ').find((cookie) => cookie.startsWith(prefix));
-  return item ? decodeURIComponent(item.slice(prefix.length)) : null;
-};
 
 export async function apiFetch(
   input: RequestInfo | URL,
@@ -64,7 +77,7 @@ export async function apiFetch(
 ): Promise<Response> {
   const headers = new Headers(init.headers);
   const method = (init.method ?? 'GET').toUpperCase();
-  const csrfToken = getCookie('dlg_csrf');
+  const csrfToken = getCsrfToken();
   if (csrfToken && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     headers.set('X-CSRF-Token', csrfToken);
   }
@@ -486,6 +499,7 @@ export async function deleteDataset(id: string): Promise<boolean> {
 export interface LeakageAnalysisOptions {
   entityColumn?: string;
   entityColumns?: string[];
+  duplicateExclusionColumns?: string[];
   contaminationKeyColumns?: string[];
   splitColumn?: string;
   targetColumn?: string;
@@ -610,6 +624,7 @@ export function buildAnalysisStages(
       id: stage.id,
       name: stage.name,
       status,
+      ...(stage.findingType ? { findingType: stage.findingType } : {}),
       ...(findingsCount !== undefined ? { findingsCount } : {}),
       description:
         status === 'completed'
@@ -631,23 +646,21 @@ export async function runDatasetAnalysis(
   // Retain compatibility with the previous callback-as-second-argument form.
   const options = typeof optionsOrProgress === 'function' ? {} : optionsOrProgress;
   const reportProgress = typeof optionsOrProgress === 'function' ? optionsOrProgress : onProgress;
-  const url = new URL(
-    `${getApiBaseUrl()}/datasets/${encodeURIComponent(datasetId)}/analyze/leakage`,
-    typeof window === 'undefined' ? 'http://localhost' : window.location.origin
-  );
-  // Legacy requests cannot provide split-dependent columns without a split.
-  // Explicit No Split requests can still persist user-confirmed entity/time
-  // configuration while the backend correctly marks those detectors skipped.
-  if (options.splitColumn) url.searchParams.set('split_column', options.splitColumn);
-  if (options.splitStrategy) url.searchParams.set('split_strategy', options.splitStrategy);
-  if (options.splitOperationId) url.searchParams.set('split_operation_id', options.splitOperationId);
-  if (options.configurationConfirmed) {
-    url.searchParams.set('configuration_confirmed', 'true');
+
+  // Build request body matching backend LeakageAnalysisRequest model.
+  // Use toSnakeCase for proper camelCase -> snake_case conversion.
+  const requestBody: Record<string, unknown> = {};
+  if (options.splitColumn) requestBody.split_column = options.splitColumn;
+  if (options.splitStrategy) requestBody.split_strategy = options.splitStrategy;
+  if (options.splitOperationId) requestBody.split_operation_id = options.splitOperationId;
+  if (options.configurationConfirmed) requestBody.configuration_confirmed = true;
+  if (options.targetColumn) requestBody.target_column = options.targetColumn;
+  if (options.duplicateExclusionColumns?.length) {
+    requestBody.duplicate_exclusion_columns = options.duplicateExclusionColumns;
   }
-  if (options.targetColumn) url.searchParams.set('target_column', options.targetColumn);
-  options.contaminationKeyColumns?.forEach((column) => {
-    url.searchParams.append('contamination_key_columns', column);
-  });
+  if (options.contaminationKeyColumns?.length) {
+    requestBody.contamination_key_columns = options.contaminationKeyColumns;
+  }
   const hasResolvedSplit = Boolean(
     options.splitColumn
     || (options.splitStrategy === 'generated' && options.splitOperationId)
@@ -658,21 +671,25 @@ export async function runDatasetAnalysis(
   const canPersistSplitDependentConfiguration =
     hasResolvedSplit || options.splitStrategy === 'none';
   if (entityColumns.length > 1 && canPersistSplitDependentConfiguration) {
-    entityColumns.forEach((column) => url.searchParams.append('entity_columns', column));
+    requestBody.entity_columns = entityColumns;
   } else if (entityColumns.length === 1 && canPersistSplitDependentConfiguration) {
-    url.searchParams.set('entity_column', entityColumns[0]);
+    requestBody.entity_column = entityColumns[0];
   }
   if (options.timeColumn && canPersistSplitDependentConfiguration) {
-    url.searchParams.set('time_column', options.timeColumn);
+    requestBody.time_column = options.timeColumn;
   }
   if (options.timeColumn && options.temporalObjective) {
-    url.searchParams.set('temporal_objective', options.temporalObjective);
+    requestBody.temporal_objective = options.temporalObjective;
   }
-  const requestUrl = url.origin === 'http://localhost'
-    ? `${url.pathname}${url.search}`
-    : url.toString();
 
-  const response = await apiFetch(requestUrl, { method: 'POST' });
+  const response = await apiFetch(
+    `${getApiBaseUrl()}/datasets/${encodeURIComponent(datasetId)}/analyze/leakage`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(toSnakeCase(requestBody)),
+    }
+  );
   if (!response.ok) {
     let detail = '';
     try {
@@ -697,30 +714,120 @@ export async function runDatasetAnalysis(
     typeCounts[finding.findingType] = (typeCounts[finding.findingType] ?? 0) + 1;
   }
 
-  const responseStrategy =
+  const backendStrategy =
     data.split_strategy === 'existing' ||
     data.split_strategy === 'generated' ||
     data.split_strategy === 'none'
       ? data.split_strategy
-      : options.splitStrategy ?? (options.splitColumn ? 'existing' : 'none');
-  const resolvedOptions = { ...options, splitStrategy: responseStrategy };
-  const stages = buildAnalysisStages(typeCounts, resolvedOptions, 'completed');
-  for (const [index, stage] of stages.entries()) {
-    if (stage.status === 'completed') reportProgress?.(index, stage.name);
+      : null;
+  const requestedStrategy = options.splitStrategy ?? (options.splitColumn ? 'existing' : undefined);
+  if (options.splitStrategy === 'generated' && !backendStrategy) {
+    throw new Error('Invalid leakage analysis response: backend did not return the resolved split strategy');
   }
-
+  if (requestedStrategy && backendStrategy && backendStrategy !== requestedStrategy) {
+    throw new Error(
+      `Analysis split strategy mismatch: requested ${requestedStrategy}, backend resolved ${backendStrategy}`
+    );
+  }
+  const responseStrategy =
+    backendStrategy ?? requestedStrategy ?? (options.splitColumn ? 'existing' : 'none');
   const splitConfiguration = isRecord(data.split_configuration)
     ? data.split_configuration
     : {};
+  if (
+    responseStrategy === 'generated'
+    && options.splitOperationId
+    && splitConfiguration.split_operation_id !== options.splitOperationId
+  ) {
+    throw new Error(
+      'Analysis split operation mismatch: the backend did not confirm the selected generated split'
+    );
+  }
   const skippedDetectors = Array.isArray(data.skipped_detectors)
     ? data.skipped_detectors.filter((item): item is string => typeof item === 'string')
     : [];
+  const backendProvidedAnalysisConfiguration = isRecord(data.analysis_configuration);
   const analysisConfiguration = isRecord(data.analysis_configuration)
     ? data.analysis_configuration
     : {};
+  const requestedConfigurationFields: Array<[string, unknown]> = [];
+  if (options.targetColumn) {
+    requestedConfigurationFields.push(['target_column', options.targetColumn]);
+  }
+  if (options.timeColumn) {
+    requestedConfigurationFields.push(['time_column', options.timeColumn]);
+    if (options.temporalObjective) {
+      requestedConfigurationFields.push([
+        'temporal_objective',
+        options.temporalObjective,
+      ]);
+    }
+  }
+  if (options.splitStrategy === 'existing' && options.splitColumn) {
+    requestedConfigurationFields.push(['split_column', options.splitColumn]);
+  }
+  if (options.entityColumns?.length) {
+    requestedConfigurationFields.push(['entity_columns', options.entityColumns]);
+  }
+  if (options.contaminationKeyColumns?.length) {
+    requestedConfigurationFields.push([
+      'contamination_key_columns',
+      options.contaminationKeyColumns,
+    ]);
+  }
+  if (backendProvidedAnalysisConfiguration) {
+    for (const [field, requestedValue] of requestedConfigurationFields) {
+      if (
+        analysisConfiguration[field] === undefined
+        || JSON.stringify(analysisConfiguration[field]) !== JSON.stringify(requestedValue)
+      ) {
+        throw new Error(
+          `Analysis configuration mismatch: the backend did not confirm ${field}`
+        );
+      }
+    }
+  }
   const detectorApplicability = isRecord(data.detector_applicability)
     ? data.detector_applicability
     : {};
+  const resolvedOptions = { ...options, splitStrategy: responseStrategy };
+  const stages = buildAnalysisStages(typeCounts, resolvedOptions, 'completed');
+  const stageToDetector: Record<number, string> = {
+    3: 'entity_overlap',
+    4: 'target_leakage',
+    5: 'temporal_leakage',
+    6: 'train_test_contamination',
+  };
+  for (const [index, stage] of stages.entries()) {
+    const detector = stageToDetector[stage.id];
+    const applicability = detector ? detectorApplicability[detector] : undefined;
+    if (isRecord(applicability) && typeof applicability.status === 'string') {
+      const reason = typeof applicability.reason === 'string'
+        ? applicability.reason
+        : '';
+      if (applicability.status === 'skipped') {
+        stage.status = 'skipped';
+        if (reason) stage.description = reason;
+      } else if (applicability.status === 'requires_configuration') {
+        stage.status = 'needs_configuration';
+        if (reason) stage.description = reason;
+      } else if (applicability.status === 'review_required') {
+        stage.status = 'review_required';
+        if (stage.findingType) {
+          stage.findingsCount = typeCounts[stage.findingType] ?? 0;
+        }
+        stage.description = reason || 'Detector completed with data that requires review.';
+      } else if (applicability.status === 'evaluated') {
+        stage.status = 'completed';
+      } else if (applicability.status === 'failed') {
+        stage.status = 'failed';
+        if (reason) stage.description = reason;
+      }
+    } else if (detector && skippedDetectors.includes(detector)) {
+      stage.status = 'skipped';
+    }
+    if (stage.status === 'completed') reportProgress?.(index, stage.name);
+  }
 
   return {
     id: `ans-${Date.now().toString(36)}`,
@@ -744,7 +851,11 @@ export async function runDatasetAnalysis(
 
 export async function generateDatasetSplit(
   datasetId: string,
-  configuration: { testRatio: number; randomSeed: number }
+  configuration: {
+    testRatio: number;
+    randomSeed: number;
+    groupColumns?: string[];
+  }
 ): Promise<SplitGenerationOperation> {
   const response = await apiFetch(
     `${getApiBaseUrl()}/datasets/${encodeURIComponent(datasetId)}/split-strategies/generate`,
@@ -754,6 +865,9 @@ export async function generateDatasetSplit(
       body: JSON.stringify({
         test_ratio: configuration.testRatio,
         random_seed: configuration.randomSeed,
+        ...(configuration.groupColumns?.length
+          ? { group_columns: configuration.groupColumns }
+          : {}),
       }),
     }
   );
@@ -1594,27 +1708,40 @@ export async function getImpactAnalysis(datasetId: string): Promise<ImpactAnalys
 export async function getModels(): Promise<Model[]> {
   const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts`);
   if (!response.ok) throw await readApiError(response, 'Could not load model artifacts');
-  const artifacts = await response.json() as Array<{
-    id: string; name: string; version?: string | null; original_filename: string;
-    sha256: string; size_bytes: number; created_at?: string;
-  }>;
-  return artifacts.map((artifact) => ({
+  return (await response.json() as ArtifactRecord[]).map(modelRecord);
+}
+
+interface ArtifactRecord {
+  id: string; name: string; version?: string | null; original_filename: string;
+  format?: string | null; sha256: string; created_at?: string;
+  last_checked_at?: string | null; artifact_integrity?: Model['artifactIntegrity']; overall?: Model['overall'];
+}
+
+function modelRecord(artifact: ArtifactRecord): Model {
+  return {
     id: artifact.id,
     name: artifact.name,
     version: artifact.version ?? 'unversioned',
-    format: 'ONNX',
+    format: artifact.format === 'ONNX' || artifact.format === 'PyTorch' || artifact.format === 'TorchScript'
+      ? artifact.format : detectFormatFromFilename(artifact.original_filename) ?? 'Unknown',
     sha256: artifact.sha256,
     status: 'Not Available',
-    lastVerified: artifact.created_at ?? 'Not verified',
-    architecture: 'Metadata only',
-    parameters: `${artifact.size_bytes} bytes`,
-    framework: artifact.original_filename,
+    artifactIntegrity: artifact.artifact_integrity ?? 'NOT_CHECKED',
+    overall: artifact.overall ?? 'NOT_CONFIGURED',
+    lastVerified: artifact.last_checked_at ?? 'Not checked',
+    architecture: 'Not available',
+    parameters: 'Not available',
+    framework: 'Not available',
     uploadedAt: artifact.created_at ?? 'Unavailable',
-    referenceHash: artifact.sha256,
-    fingerprintMatch: false,
-    behaviorDriftScore: 0,
-    referenceBehaviors: [],
-  }));
+  };
+}
+
+function detectFormatFromFilename(filename: string): Model['format'] | null {
+  const suffix = filename.toLowerCase().split('.').pop();
+  if (suffix === 'onnx') return 'ONNX';
+  if (suffix === 'pt' || suffix === 'pth') return 'PyTorch';
+  if (suffix === 'torchscript') return 'TorchScript';
+  return null;
 }
 
 export async function getModelById(id: string): Promise<Model | null> {
@@ -1622,27 +1749,69 @@ export async function getModelById(id: string): Promise<Model | null> {
   return models.find((model) => model.id === id) ?? null;
 }
 
-export async function verifyModel(modelId: string): Promise<{
-  verified: boolean;
-  status: Model['status'];
-  sha256Match: boolean;
-  fingerprintMatch: boolean;
-  behaviorScore: number;
-  message: string;
-}> {
-  const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(modelId)}/verify`);
+export interface ModelByteCheck {
+  id: string; artifact_id: string; verified: boolean; sha256?: string; reason?: string;
+  checked_at: string; artifact_integrity: 'PASS' | 'FAIL' | 'ERROR'; overall: NonNullable<Model['overall']>;
+}
+
+export async function getModelChecks(modelId: string): Promise<ModelByteCheck[]> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(modelId)}/checks`);
+  if (!response.ok) throw await readApiError(response, 'Could not load check history');
+  return response.json();
+}
+
+export async function verifyModel(modelId: string): Promise<ModelByteCheck> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(modelId)}/verify`, {method: 'POST'});
   if (!response.ok) throw await readApiError(response, 'Could not verify model artifact');
-  const result = await response.json() as { verified: boolean; sha256?: string; reason?: string };
-  return {
-    verified: result.verified,
-    status: result.verified ? 'Verified' : 'Changed',
-    sha256Match: result.verified,
-    fingerprintMatch: false,
-    behaviorScore: 0,
-    message: result.verified
-      ? 'Artifact SHA-256 matches the persisted trusted hash. No behavioral or inference check was performed.'
-      : `Artifact verification failed${result.reason ? `: ${result.reason}` : '.'}`,
+  return response.json();
+}
+
+export interface ModelTensor {
+  dtype: 'float32' | 'float64' | 'int32' | 'int64' | 'bool';
+  shape: number[];
+  values: Array<number | boolean>;
+}
+export interface ModelVector { id: string; inputs: Record<string, ModelTensor> }
+export interface ModelInferenceRequest { architecture: 'linear-f32-v1' | null; vectors: ModelVector[] }
+export interface ModelGoldenSetRequest extends ModelInferenceRequest {
+  name: string; version: string; reason: string; approved: true;
+  vectors: Array<ModelVector & { expected: Record<string, unknown> }>;
+  tolerance: { absolute: number; relative: number; relative_floor?: number; nonfinite?: 'reject' | 'equal' };
+  drift_thresholds: Array<{
+    metric: 'max_absolute' | 'mean_absolute' | 'max_relative' | 'mean_relative' | 'distribution_distance' | 'discrete_change_fraction';
+    threshold: number; direction: 'gt' | 'gte';
+  }>;
+}
+export interface ModelBehaviorRecord {
+  id: string; artifact_id: string; kind: string; created_at: string; status: string;
+  data: {
+    name?: string; version?: string; digest?: string; vector_set_id?: string;
+    artifact_integrity?: string; runtime_status?: string; inference?: string;
+    golden_vectors?: string; fingerprint?: string; overall?: string; error?: string;
+    drift?: { status: string; affected_vector_ids?: string[] };
+    [key: string]: unknown;
   };
+}
+export type ModelBehaviorAction = 'inference' | 'golden-sets' | 'fingerprints' | 'behavior/verify' | 'drift';
+export type ModelBehaviorPayload = ModelInferenceRequest | ModelGoldenSetRequest
+  | { vector_set_id: string; approved: true; reason: string }
+  | { baseline_id: string; reference_artifact_id?: string };
+
+export async function runModelBehavior(id: string, action: ModelBehaviorAction, payload: ModelBehaviorPayload): Promise<ModelBehaviorRecord> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw await readApiError(response, 'Model operation failed; check input names, shapes, types and approval fields');
+  const record = await response.json();
+  // Baseline creation can fail without creating a baseline; its persisted inference
+  // record carries the actual failure. Never present it as an approved baseline.
+  return record.inference_run ?? record;
+}
+
+export async function getModelBehaviorRecords(id: string, kind: 'golden-sets' | 'fingerprints' | 'behavior/history' = 'behavior/history'): Promise<ModelBehaviorRecord[]> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(id)}/${kind}?limit=100`);
+  if (!response.ok) throw await readApiError(response, 'Could not load model behavioral history');
+  return response.json();
 }
 
 export async function uploadModelArtifact(
@@ -1658,28 +1827,26 @@ export async function uploadModelArtifact(
   body.append('file', file);
   const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts`, { method: 'POST', body });
   if (!response.ok) throw await readApiError(response, 'Could not upload model artifact');
-  const artifact = await response.json() as { id: string; name: string; version?: string; original_filename: string; sha256: string; size_bytes: number };
-  return {
-    id: artifact.id, name: artifact.name, version: artifact.version ?? 'unversioned',
-    format: 'ONNX', sha256: artifact.sha256, status: 'Not Available',
-    lastVerified: 'Not verified', architecture: 'Metadata only',
-    parameters: `${artifact.size_bytes} bytes`, framework: artifact.original_filename,
-    uploadedAt: 'Just now', referenceHash: artifact.sha256, fingerprintMatch: false,
-    behaviorDriftScore: 0, referenceBehaviors: [],
-  };
+  return modelRecord(await response.json());
 }
 
 export async function downloadModelArtifact(id: string): Promise<void> {
   const response = await apiFetch(`${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(id)}/download`);
   if (!response.ok) throw await readApiError(response, 'Could not download model artifact');
-  const url = `${getApiBaseUrl()}/model-artifacts/${encodeURIComponent(id)}/download`;
+  const url = URL.createObjectURL(await response.blob());
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.style.display = 'none';
   document.body.appendChild(anchor);
-  anchor.download = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] ?? `${id}.artifact`;
-  anchor.click();
-  anchor.remove();
+  try {
+    const header = response.headers.get('content-disposition') ?? '';
+    const encoded = header.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    anchor.download = encoded ? decodeURIComponent(encoded) : header.match(/filename="([^"]+)"/)?.[1] ?? `${id}.artifact`;
+    anchor.click();
+  } finally {
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
 }
 
 export async function createProvenanceRecord(datasetId: string, metadata: Record<string, unknown>) {
@@ -1759,6 +1926,74 @@ export async function createPartitionDistributionAnalysis(
 }
 
 // ==========================================
+// MODEL EVALUATION (Phase 6)
+// ==========================================
+
+export async function getModelEvaluations(
+  modelArtifactId?: string,
+  datasetId?: string,
+  skip = 0,
+  limit = 25
+): Promise<ModelEvaluation[]> {
+  const query = new URLSearchParams();
+  if (modelArtifactId) query.set('model_artifact_id', modelArtifactId);
+  if (datasetId) query.set('dataset_id', datasetId);
+  query.set('skip', String(skip));
+  query.set('limit', String(limit));
+
+  const response = await apiFetch(`${getApiBaseUrl()}/model-evaluations?${query.toString()}`);
+  if (!response.ok) throw await readApiError(response, 'Could not load model evaluations');
+  const data = await response.json();
+  if (!Array.isArray(data)) throw new Error('Invalid model evaluations response');
+  return data.map(toCamelCase) as ModelEvaluation[];
+}
+
+export async function getModelEvaluationById(id: string): Promise<ModelEvaluation | null> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-evaluations/${encodeURIComponent(id)}`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw await readApiError(response, 'Could not load model evaluation');
+  return toCamelCase(await response.json()) as ModelEvaluation;
+}
+
+export async function createModelEvaluation(request: ModelEvaluationCreateRequest): Promise<ModelEvaluation> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-evaluations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(toSnakeCase(request)),
+  });
+  if (!response.ok) throw await readApiError(response, 'Could not create model evaluation');
+  return toCamelCase(await response.json()) as ModelEvaluation;
+}
+
+export async function executeModelEvaluation(evaluationId: string): Promise<ModelEvaluation> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-evaluations/${encodeURIComponent(evaluationId)}/execute`, {
+    method: 'POST',
+  });
+  if (!response.ok) throw await readApiError(response, 'Could not execute model evaluation');
+  return toCamelCase(await response.json()) as ModelEvaluation;
+}
+
+export async function compareModelEvaluations(
+  baselineEvaluationId: string,
+  correctedEvaluationId: string
+): Promise<ModelEvaluationComparison> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-evaluations/compare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseline_evaluation_id: baselineEvaluationId, corrected_evaluation_id: correctedEvaluationId }),
+  });
+  if (!response.ok) throw await readApiError(response, 'Could not compare model evaluations');
+  return toCamelCase(await response.json()) as ModelEvaluationComparison;
+}
+
+export async function getModelEvaluationComparison(comparisonId: string): Promise<ModelEvaluationComparison | null> {
+  const response = await apiFetch(`${getApiBaseUrl()}/model-evaluations/compare/${encodeURIComponent(comparisonId)}`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw await readApiError(response, 'Could not load model evaluation comparison');
+  return toCamelCase(await response.json()) as ModelEvaluationComparison;
+}
+
+// ==========================================
 // INFERENCE PROVENANCE
 // ==========================================
 
@@ -1767,10 +2002,10 @@ export async function getInferenceRecords(): Promise<InferenceRecord[]> {
   if (!response.ok) throw await readApiError(response, 'Could not load provenance records');
   const records = await response.json() as Array<{ id: string; dataset_id: string; metadata: Record<string, unknown>; created_at?: string; prediction_status: string }>;
   return records.map((record): InferenceRecord => ({
+    // Backend-derived fields (from provenance metadata):
     id: record.id,
     timestamp: record.created_at ?? 'Unavailable',
     modelId: String(record.metadata.model_id ?? 'not-configured'),
-    modelName: 'Provenance metadata only',
     inputHash: String(record.metadata.input_hash ?? 'Not supplied'),
     outputHash: String(record.metadata.output_hash ?? 'Not supplied'),
     configHash: String(record.metadata.config_hash ?? 'Not supplied'),
@@ -1780,6 +2015,8 @@ export async function getInferenceRecords(): Promise<InferenceRecord[]> {
     verificationStatus: record.prediction_status === 'Tampered' || record.prediction_status === 'Replay Detected'
       ? record.prediction_status
       : 'Metadata persisted',
+    // Frontend-simulated fields (no ML runtime in backend):
+    modelName: 'Provenance metadata only',
     prediction: { label: 'No prediction', confidence: null },
     inputMetadata: {
       filename: String(record.metadata.input_filename ?? 'Not supplied'),
@@ -1813,6 +2050,8 @@ export async function getDistributionShift(): Promise<DistributionShift> {
     comparison_dataset_id: string;
     metrics: Record<string, { kind: string; psi?: number; distribution_delta?: number; missing_delta: number }>;
   }>;
+  // Backend returns array of comparisons; use the first (most recent) record.
+  // If multiple comparisons exist, the UI could be extended to allow selection.
   const record = records[0];
   if (!record) throw new Error('No persisted distribution comparison is available yet.');
   const featureShifts = Object.entries(record.metrics).map(([featureName, metric]) => {

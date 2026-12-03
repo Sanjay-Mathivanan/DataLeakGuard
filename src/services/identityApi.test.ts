@@ -8,6 +8,7 @@ import {
   markNotificationRead,
   registerApi,
 } from './api';
+import { setCsrfToken } from './csrf';
 
 const originalFetch = globalThis.fetch;
 const originalDocument = globalThis.document;
@@ -18,6 +19,7 @@ afterEach(() => {
     configurable: true,
     value: originalDocument,
   });
+  setCsrfToken(null);
 });
 
 test('login and registration use credentialed backend requests and never persist credentials locally', async () => {
@@ -38,11 +40,8 @@ test('login and registration use credentialed backend requests and never persist
   assert.equal((requests[1].init?.body as string).includes('private-password'), true);
 });
 
-test('unsafe authenticated API requests attach the readable CSRF cookie as a header', async () => {
-  Object.defineProperty(globalThis, 'document', {
-    configurable: true,
-    value: { cookie: 'dlg_csrf=csrf-cookie-value' },
-  });
+test('unsafe authenticated API requests attach the CSRF token from global store', async () => {
+  setCsrfToken('csrf-global-value');
   let request: RequestInit | undefined;
   globalThis.fetch = async (_input, init) => {
     request = init;
@@ -52,7 +51,7 @@ test('unsafe authenticated API requests attach the readable CSRF cookie as a hea
     });
   };
   await markNotificationRead('n-1');
-  assert.equal(new Headers(request?.headers).get('X-CSRF-Token'), 'csrf-cookie-value');
+  assert.equal(new Headers(request?.headers).get('X-CSRF-Token'), 'csrf-global-value');
   assert.equal(request?.credentials, 'include');
 });
 

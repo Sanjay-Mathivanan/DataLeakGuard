@@ -5,6 +5,7 @@ import json
 import pandas as pd
 from pathlib import Path
 from typing import Tuple, Optional, List, Dict, Any
+from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 from app.db import models, leakage_models
@@ -589,13 +590,16 @@ def generate_combined_exact_duplicate_repair(
         "affected_row_indices_sha256": affected_row_indices_sha256,
         "removed_row_indices": removed_row_indices,
     }
-    preview_token = hashlib.sha256(
+    preview_timestamp = datetime.now(timezone.utc).isoformat()
+    preview_payload_hash = hashlib.sha256(
         json.dumps(
             preview_payload,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
+    # Composite token: hash|timestamp (using | as separator since timestamp contains .)
+    preview_token = f"{preview_payload_hash}|{preview_timestamp}"
 
     if preview_only:
         return {
@@ -620,7 +624,33 @@ def generate_combined_exact_duplicate_repair(
             status_code=status.HTTP_428_PRECONDITION_REQUIRED,
             detail="Run a current preview and provide its token before confirming combined cleaning",
         )
-    if not hmac.compare_digest(expected_preview_token, preview_token):
+    # Parse composite token: hash|timestamp (using | as separator since timestamp contains .)
+    try:
+        expected_hash, expected_timestamp_str = expected_preview_token.split("|", 1)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid preview token format",
+        )
+    # Validate token expiration
+    try:
+        expected_timestamp = datetime.fromisoformat(expected_timestamp_str)
+        now = datetime.now(timezone.utc)
+        age_seconds = (now - expected_timestamp).total_seconds()
+        if age_seconds > settings.PREVIEW_TOKEN_TTL_SECONDS:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Preview token expired (age: {int(age_seconds)}s, max: {settings.PREVIEW_TOKEN_TTL_SECONDS}s). Request a new preview.",
+            )
+    except ValueError as e:
+        import logging
+        logging.error(f"Failed to parse timestamp: {expected_timestamp_str}, error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid preview token timestamp",
+        )
+    # Validate payload hash matches
+    if not hmac.compare_digest(expected_hash, preview_payload_hash):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Combined-cleaning inputs changed after preview; preview the current selection again",

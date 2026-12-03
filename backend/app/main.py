@@ -12,6 +12,7 @@ from app.api.v1 import (
     repairs,
     workflows,
     workspace,
+    model_behavior,
 )
 
 app = FastAPI(
@@ -38,6 +39,7 @@ app.include_router(quarantine.router, prefix=settings.API_V1_STR)
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(workspace.router, prefix=settings.API_V1_STR)
 app.include_router(workflows.router, prefix=settings.API_V1_STR)
+app.include_router(model_behavior.router, prefix=settings.API_V1_STR)
 app.include_router(remediation.router, prefix=settings.API_V1_STR)
 app.include_router(preprocessing.router, prefix=settings.API_V1_STR)
 

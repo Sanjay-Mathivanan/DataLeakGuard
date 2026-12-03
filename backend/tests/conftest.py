@@ -1,4 +1,14 @@
+import os
 import sys
+
+# Set test environment variables before importing app modules
+os.environ["AUTH_COOKIE_SECURE"] = "false"
+os.environ["AUTH_RATE_LIMIT_STORAGE_URI"] = "memory://"
+from tests.database_isolation import require_disposable_test_database_url
+
+os.environ["DATABASE_URL"] = require_disposable_test_database_url(
+    os.environ.get("DLCV_TEST_DATABASE_URL")
+)
 
 import pytest
 from fastapi.testclient import TestClient
@@ -86,6 +96,7 @@ def test_db(tmp_path, monkeypatch, isolated_storage):
 
     yield
 
+    # This engine and file were created by this fixture under pytest's tmp_path.
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
     _TEST_FIXTURE_OWNER_ID = None

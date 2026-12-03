@@ -29,7 +29,7 @@ def _create_operation(
         operation = models.RepairRecord(
             id=operation_id,
             dataset_id="dataset-download-test",
-            finding_id="finding-download-test",
+            finding_id=None,  # Nullable for dataset-level operations
             operation_type=operation_type,
             status=status,
             input_file_sha256="a" * 64,

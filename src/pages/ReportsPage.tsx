@@ -10,7 +10,8 @@ import {
   AlertTriangle,
   Clock,
   ShieldCheck,
-  Search
+  Search,
+  AlertCircle
 } from 'lucide-react';
 import { AssuranceReport, Dataset } from '../types';
 import { getDatasets, getReports, deleteReport, downloadReport, generateAssuranceReport } from '../services/api';
@@ -31,6 +32,9 @@ export const ReportsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [downloadFormat, setDownloadFormat] = useState<'json' | 'html' | 'csv'>('json');
+  const [downloadReportId, setDownloadReportId] = useState<string | null>(null);
+  const [downloadReportTitle, setDownloadReportTitle] = useState<string>('');
 
   const fetchReports = async () => {
     setLoadError('');
@@ -55,8 +59,10 @@ export const ReportsPage: React.FC = () => {
       if (!selectedDatasetId) throw new Error('Select the dataset this report should describe.');
       const created = await generateAssuranceReport(selectedDatasetId, '');
       success('Report Generated', `Persisted dataset snapshot ${created.id}.`);
-      await fetchReports();
+      // Navigate first to avoid re-render interrupting navigation
       navigate(`/reports/${created.id}`);
+      // Refresh reports list in background (don't await)
+      fetchReports();
     } catch (generationError) {
       error(
         'Report Generation Error',
@@ -79,16 +85,22 @@ export const ReportsPage: React.FC = () => {
     }
   };
 
-  const handleDownloadReport = async (reportId: string, title: string) => {
+  const handleDownloadReport = async (reportId: string, title: string, format: 'json' | 'html' | 'csv') => {
     try {
-      await downloadReport(reportId, 'pdf');
-      success('Report Downloaded', `${title} was downloaded as PDF.`);
+      await downloadReport(reportId, format);
+      success('Report Downloaded', `${title} was downloaded as ${format.toUpperCase()}.`);
     } catch (downloadError) {
       error(
         'Download Error',
         downloadError instanceof Error ? downloadError.message : 'Could not download the persisted report.'
       );
     }
+  };
+
+  const openDownloadMenu = (reportId: string, title: string) => {
+    setDownloadReportId(reportId);
+    setDownloadReportTitle(title);
+    setDownloadFormat('json');
   };
 
   const filteredReports = reports.filter(
@@ -101,6 +113,20 @@ export const ReportsPage: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
+      {/* Disclaimer Banner */}
+      <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+        <div className="text-sm text-amber-800">
+          <p className="font-semibold">Simulation Notice:</p>
+          <p className="mt-1">
+            This page displays <strong>simulated assurance report data</strong> for demonstration purposes.
+            Report snapshots with profiling, findings, and remediation records are persisted, but model evaluation,
+            assurance ratings, risk scoring, and PDF generation are <strong>not implemented</strong> in this deployment.
+            JSON, HTML, and CSV downloads are available for persisted data.
+          </p>
+        </div>
+      </div>
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -223,13 +249,46 @@ export const ReportsPage: React.FC = () => {
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => handleDownloadReport(rep.id, rep.title)}
-                          className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-slate-100 rounded transition-colors"
-                          title="Download PDF report"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="relative">
+                          <button
+                            onClick={() => openDownloadMenu(rep.id, rep.title)}
+                            className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-slate-100 rounded transition-colors"
+                            title="Download report (JSON, HTML, CSV)"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                          {downloadReportId === rep.id && (
+                            <div className="absolute right-0 top-full mt-1 z-10 bg-white border border-slate-200 rounded-lg shadow-lg py-1 min-w-[120px]">
+                              <button
+                                onClick={() => {
+                                  handleDownloadReport(downloadReportId, downloadReportTitle, 'json');
+                                  setDownloadReportId(null);
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                              >
+                                JSON
+                              </button>
+                              <button
+                                onClick={() => {
+                                  handleDownloadReport(downloadReportId, downloadReportTitle, 'html');
+                                  setDownloadReportId(null);
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                              >
+                                HTML
+                              </button>
+                              <button
+                                onClick={() => {
+                                  handleDownloadReport(downloadReportId, downloadReportTitle, 'csv');
+                                  setDownloadReportId(null);
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                              >
+                                CSV
+                              </button>
+                            </div>
+                          )}
+                        </div>
                         <button
                           onClick={() => setDeleteId(rep.id)}
                           className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded transition-colors"

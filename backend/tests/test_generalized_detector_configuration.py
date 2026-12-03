@@ -258,6 +258,7 @@ def test_no_split_persists_configured_roles_while_marking_split_checks_skipped(c
         "configuration_confirmed": True,
         "entity_column": "group reference",
         "entity_columns": ["group reference"],
+        "duplicate_exclusion_columns": [],
         "contamination_key_columns": ["stable sample key"],
         "split_column": None,
         "target_column": "outcome value",

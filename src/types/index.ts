@@ -266,7 +266,8 @@ export interface FindingCategorySummary {
 export interface AnalysisStage {
   id: number;
   name: string;
-  status: 'not_run' | 'needs_configuration' | 'running' | 'completed' | 'failed' | 'skipped';
+  status: 'not_run' | 'needs_configuration' | 'running' | 'completed' | 'review_required' | 'failed' | 'skipped';
+  findingType?: string;
   findingsCount?: number;
   description: string;
 }
@@ -300,6 +301,11 @@ export interface SplitGenerationOperation {
   algorithm: string;
   rowCount: number;
   splitRowCounts: Record<string, number>;
+  groupAware: boolean;
+  groupColumns: string[];
+  groupCount?: number | null;
+  testGroupCount?: number | null;
+  actualTestRowRatio?: number | null;
   inputFileSha256: string;
   outputFileSha256: string;
   outputFilename: string;
@@ -547,7 +553,7 @@ export interface Model {
   id: string;
   name: string;
   version: string;
-  format: 'ONNX' | 'PyTorch' | 'TorchScript';
+  format: 'ONNX' | 'PyTorch' | 'TorchScript' | 'Unknown';
   sha256: string;
   status: VerificationState;
   lastVerified: string;
@@ -555,10 +561,12 @@ export interface Model {
   parameters: string;
   framework: string;
   uploadedAt: string;
-  referenceHash: string;
-  fingerprintMatch: boolean;
-  behaviorDriftScore: number; // 0 to 1
-  referenceBehaviors: { testInput: string; expectedOutput: string; actualOutput: string; match: boolean }[];
+  artifactIntegrity?: 'NOT_CHECKED' | 'PASS' | 'FAIL' | 'ERROR';
+  overall?: 'PARTIAL' | 'FAILED' | 'NOT_CONFIGURED' | 'ERROR';
+  referenceHash?: string;
+  fingerprintMatch?: boolean;
+  behaviorDriftScore?: number;
+  referenceBehaviors?: { testInput: string; expectedOutput: string; actualOutput: string; match: boolean }[];
 }
 
 export interface BoundingBox {
@@ -707,4 +715,74 @@ export interface Activity {
   timestamp: string;
   targetId?: string;
   severity?: SeverityLevel;
+}
+
+/** Model Evaluation Types (Phase 6) */
+
+export type EvaluationType = 'baseline' | 'post_remediation' | 'comparison';
+
+export type EvaluationStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export type ComparisonConclusion = 'improved' | 'degraded' | 'no_change' | 'inconclusive';
+
+export interface EvaluationMetrics {
+  accuracy?: number;
+  f1?: number;
+  precision?: number;
+  recall?: number;
+  rocAuc?: number;
+  confusionMatrix?: number[][];
+  perClassMetrics?: Record<string, { precision: number; recall: number; f1: number; support: number }>;
+  [key: string]: unknown;
+}
+
+export interface ModelEvaluation {
+  id: string;
+  modelArtifactId: string;
+  datasetId: string;
+  evaluationType: EvaluationType;
+  splitStrategy: string;
+  splitConfig: Record<string, unknown>;
+  targetColumn: string;
+  metrics: EvaluationMetrics;
+  rawPredictionsPath?: string;
+  status: EvaluationStatus;
+  createdAt: string;
+  completedAt?: string;
+  errorInfo?: {
+    error: string;
+    message: string;
+    requiresExternalExecution: boolean;
+  };
+}
+
+export interface ModelEvaluationComparison {
+  id: string;
+  baselineEvaluationId: string;
+  correctedEvaluationId: string;
+  datasetId: string;
+  comparison: {
+    metricDeltas: Record<string, number>;
+    percentageChanges: Record<string, number>;
+    pValues?: Record<string, number>;
+    significance?: Record<string, boolean>;
+    baselineMetrics?: EvaluationMetrics;
+    correctedMetrics?: EvaluationMetrics;
+    confusionMatrixComparison?: {
+      delta: number[][];
+      baselineShape: number[];
+    } | { error: string };
+  };
+  conclusion: ComparisonConclusion;
+  createdAt: string;
+}
+
+export interface ModelEvaluationCreateRequest {
+  modelArtifactId: string;
+  datasetId: string;
+  evaluationType: EvaluationType;
+  splitStrategy: string;
+  splitConfig: Record<string, unknown>;
+  targetColumn: string;
+  configurationConfirmed: boolean;
 }

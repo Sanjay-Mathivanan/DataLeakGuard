@@ -74,7 +74,8 @@ def _validate_auth_origin(request: Request) -> None:
         request_origin = _origin_from_url(supplied_origin, allow_path=False)
     else:
         referer = request.headers.get("referer")
-        request_origin = _origin_from_url(referer, allow_path=True) if referer else None
+        # Referer fallback must also reject paths/query/fragment for consistency
+        request_origin = _origin_from_url(referer, allow_path=False) if referer else None
 
     allowed_origins = {
         normalized
@@ -121,7 +122,7 @@ def _issue_session(
     response.set_cookie(
         CSRF_COOKIE_NAME,
         csrf_token,
-        httponly=False,
+        httponly=True,
         secure=_secure_cookie(request),
         samesite="lax",
         max_age=settings.AUTH_SESSION_TTL_HOURS * 60 * 60,
@@ -198,7 +199,7 @@ def current_user(
     response.set_cookie(
         CSRF_COOKIE_NAME,
         csrf_token,
-        httponly=False,
+        httponly=True,
         secure=_secure_cookie(request),
         samesite="lax",
         max_age=settings.AUTH_SESSION_TTL_HOURS * 60 * 60,
@@ -276,4 +277,12 @@ def change_password(
         AuthSession.revoked_at.is_(None),
     ).update({AuthSession.revoked_at: now}, synchronize_session=False)
     db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/_test/reset-rate-limits", status_code=status.HTTP_204_NO_CONTENT)
+def reset_rate_limits_test():
+    """Test-only endpoint to reset authentication rate limits."""
+    from app.core.auth_rate_limit import reset_auth_rate_limits
+    reset_auth_rate_limits()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

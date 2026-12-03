@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import json
 import os
 import uuid
@@ -22,6 +23,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db import leakage_models, models
 from app.schemas.remediation import RemediationActionRequest
 from app.utils.file_storage import (
@@ -30,6 +32,10 @@ from app.utils.file_storage import (
     compute_file_sha256,
 )
 from app.utils.row_hashing import hash_row
+from app.services.leakage_detection_service import analyze_target_leakage_features
+from app.services.partition_utils import normalize_partition_label
+from app.services.profiling_service import parse_datetime_series
+from app.services.temporal_analysis_service import evaluate_temporal_partitions
 
 
 _ROW_REFERENCE_LIMIT = 200
@@ -138,7 +144,7 @@ def _text(value: Any) -> str:
 
 
 def _normalize_partition(value: Any) -> str:
-    return _text(value).casefold()
+    return normalize_partition_label(value)
 
 
 def _load_selected_findings(
@@ -480,6 +486,23 @@ def _validate_target_finding(
         ):
             raise ValueError("Persisted deterministic target evidence no longer matches the source")
         return
+    if detection == "near_exact_target_copy":
+        analysis = analyze_target_leakage_features(frame, target_column)
+        current = next(
+            (
+                candidate["evidence"]
+                for candidate in analysis["candidates"]
+                if candidate["evidence"].get("feature_column") == feature_column
+                and candidate["evidence"].get("detection")
+                == "near_exact_target_copy"
+            ),
+            None,
+        )
+        if current != evidence:
+            raise ValueError(
+                "The suspected target-copy evidence no longer matches the source"
+            )
+        return
     raise ValueError("Target-leakage detection kind is unsupported for confirmed exclusion")
 
 
@@ -499,19 +522,8 @@ def _validate_temporal_finding(
         or split_column not in frame.columns
     ):
         raise ValueError("Time/split selection does not match persisted temporal evidence")
-    parsed = pd.to_datetime(
-        frame[time_column], errors="coerce", utc=True
-    ).dt.tz_convert(None)
-    split_values = frame[split_column].map(_normalize_partition)
-    valid = parsed.notna() & split_values.ne("")
-    actual: dict[str, dict[str, Any]] = {}
-    for partition in sorted(set(split_values[valid].tolist())):
-        values = parsed[valid & split_values.eq(partition)]
-        actual[partition] = {
-            "min_time": values.min().isoformat(),
-            "max_time": values.max().isoformat(),
-            "valid_rows": int(len(values)),
-        }
+    evaluation = evaluate_temporal_partitions(frame, time_column, split_column)
+    actual = evaluation["splits"]
     expected = evidence.get("splits")
     if not isinstance(expected, dict) or not expected:
         raise ValueError("Temporal finding has no split range evidence")
@@ -536,32 +548,39 @@ def _validate_temporal_finding(
         }
     if actual != expected_normalized:
         raise ValueError("Temporal split range evidence no longer matches the current source")
-    invalid_rows = int(parsed.isna().sum())
+    invalid_rows = evaluation["invalid_timestamp_rows"]
     if evidence.get("missing_split_rows") is None:
         # Historical findings counted missing split memberships together with
         # invalid timestamps; keep their persisted evidence revalidatable.
-        invalid_rows = int((parsed.isna() | split_values.eq("")).sum())
-    elif int(evidence.get("missing_split_rows")) != int(split_values.eq("").sum()):
+        invalid_rows = int(
+            evaluation["invalid_timestamp_rows"]
+            + evaluation["missing_split_rows"]
+        )
+    elif int(evidence.get("missing_split_rows")) != evaluation["missing_split_rows"]:
         raise ValueError("Temporal missing split count no longer matches the source")
     if int(evidence.get("invalid_timestamp_rows", -1)) != invalid_rows:
         raise ValueError("Temporal invalid timestamp count no longer matches the source")
-    conventional_order = ["train", "validation", "val", "test"]
-    ordered_partitions = sorted(
-        actual,
-        key=lambda name: (
-            conventional_order.index(name)
-            if name in conventional_order
-            else len(conventional_order) + sorted(actual).index(name)
-        ),
-    )
-    overlapping = False
-    for index, earlier in enumerate(ordered_partitions):
-        for later in ordered_partitions[index + 1 :]:
-            earlier_max = pd.to_datetime(actual[earlier]["max_time"], utc=True)
-            later_min = pd.to_datetime(actual[later]["min_time"], utc=True)
-            overlapping = overlapping or later_min <= earlier_max
-    if not overlapping:
+    violations = evaluation["violations"]
+    evidence_earlier = evidence.get("earlier_split")
+    evidence_later = evidence.get("later_split")
+    if evidence_earlier is not None and evidence_later is not None:
+        matching_violations = [
+            item
+            for item in violations
+            if item["earlier_split"] == _normalize_partition(evidence_earlier)
+            and item["later_split"] == _normalize_partition(evidence_later)
+        ]
+    else:
+        matching_violations = violations
+    if not matching_violations:
         raise ValueError("The persisted temporal overlap condition no longer holds")
+    if "affected_records" in evidence:
+        persisted_records = evidence.get("affected_records")
+        if (
+            not isinstance(persisted_records, list)
+            or persisted_records != matching_violations[0]["affected_records"]
+        ):
+            raise ValueError("Temporal affected-row evidence no longer matches the source")
     return None
 
 
@@ -789,46 +808,9 @@ def _post_remediation_detector_results(
             "skipped", None, "No valid target column is configured."
         )
     else:
-        target_raw = frame[target_column]
-        target_values = target_raw.astype("string").str.strip()
-        target_valid = target_raw.notna() & target_values.ne("").fillna(False)
-        missing_targets = int((~target_valid).sum())
-        valid_targets = target_values[target_valid]
-        target_candidates = 0
-        if valid_targets.nunique() > 1:
-            for feature_column in frame.columns:
-                if feature_column == target_column:
-                    continue
-                feature_raw = frame[feature_column]
-                feature_values = feature_raw.astype("string").str.strip()
-                valid_features = (
-                    feature_raw.notna()
-                    & feature_values.ne("").fillna(False)
-                    & target_valid
-                )
-                features = feature_values[valid_features]
-                targets = target_values[valid_features]
-                if features.nunique() <= 1 or targets.nunique() <= 1:
-                    continue
-                mapping: dict[str, str] = {}
-                consistent = True
-                for feature, target in zip(features.tolist(), targets.tolist()):
-                    prior = mapping.setdefault(str(feature), str(target))
-                    if prior != str(target):
-                        consistent = False
-                        break
-                if not consistent:
-                    continue
-                unique_features = set(mapping)
-                unique_targets = set(mapping.values())
-                cardinality_ratio = len(unique_features) / max(1, len(features))
-                if (
-                    len(unique_features) >= 5
-                    and len(unique_features) > len(unique_targets)
-                    and cardinality_ratio >= 0.8
-                ):
-                    continue
-                target_candidates += 1
+        target_analysis = analyze_target_leakage_features(frame, target_column)
+        missing_targets = target_analysis["missing_target_rows"]
+        target_candidates = len(target_analysis["candidates"])
         target_status = (
             "review_required"
             if target_candidates or missing_targets
@@ -864,40 +846,30 @@ def _post_remediation_detector_results(
             "Chronological ordering is not interpreted for a randomized-holdout objective.",
         )
     else:
-        parsed_times = pd.to_datetime(frame[time_column], errors="coerce", utc=True)
-        split_values = frame[split_column].map(_normalize_partition)
-        invalid_times = int(parsed_times.isna().sum())
-        missing_memberships = int((split_values == "").sum())
-        ranges: dict[str, tuple[Any, Any]] = {}
-        for label in sorted(set(split_values) - {""}):
-            selected = parsed_times[(split_values == label) & parsed_times.notna()]
-            if len(selected):
-                ranges[label] = (selected.min(), selected.max())
-        conventional = ["train", "validation", "val", "test"]
-        ordered_labels = sorted(
-            ranges,
-            key=lambda label: (
-                conventional.index(label)
-                if label in conventional
-                else len(conventional) + sorted(ranges).index(label)
-            ),
-        )
-        overlaps = 0
-        for index, earlier in enumerate(ordered_labels):
-            for later in ordered_labels[index + 1 :]:
-                if ranges[later][0] <= ranges[earlier][1]:
-                    overlaps += 1
+        evaluation = evaluate_temporal_partitions(frame, time_column, split_column)
+        invalid_times = evaluation["invalid_timestamp_rows"]
+        missing_memberships = evaluation["missing_split_rows"]
+        overlaps = len(evaluation["violations"])
+        cannot_order = evaluation["ordered_partitions"] is None
+        review_reasons = []
+        if overlaps:
+            review_reasons.append(f"{overlaps} temporal partition overlaps")
+        if invalid_times:
+            review_reasons.append(f"{invalid_times} missing/invalid timestamps")
+        if missing_memberships:
+            review_reasons.append(
+                f"{missing_memberships} missing split memberships"
+            )
+        if cannot_order:
+            review_reasons.append(
+                "chronological train/test partition roles could not be established"
+            )
         detector_results["temporal_leakage"] = result(
             "review_required"
-            if overlaps or invalid_times or missing_memberships
+            if overlaps or invalid_times or missing_memberships or cannot_order
             else "passed",
             overlaps,
-            (
-                f"{overlaps} temporal partition overlaps; {invalid_times} missing/invalid "
-                f"timestamps and {missing_memberships} missing split memberships."
-                if overlaps or invalid_times or missing_memberships
-                else None
-            ),
+            "; ".join(review_reasons) or None,
         )
 
     if not split_available:
@@ -918,7 +890,7 @@ def _post_remediation_detector_results(
         matching_columns = configured_keys or [
             column
             for column in frame.columns
-            if column != split_column and column.lower() != "id"
+            if column != split_column
         ]
         if not matching_columns:
             detector_results["train_test_contamination"] = result(
@@ -1419,8 +1391,10 @@ def _build_plan(
                         _validate_temporal_finding(
                             finding, frame, time_column, split_column
                         )
-                        parsed_time = pd.to_datetime(frame[time_column], errors="coerce", utc=True)
-                        cutoff = pd.to_datetime(action.cutoff, errors="raise", utc=True)
+                        parsed_time = parse_datetime_series(frame[time_column]).dt.tz_convert(None)
+                        cutoff = pd.to_datetime(
+                            action.cutoff, errors="raise", utc=True
+                        ).tz_convert(None)
                     except Exception as exc:
                         if isinstance(exc, ValueError):
                             raise
@@ -1916,11 +1890,12 @@ def _build_plan(
     plan_core["source_output_identical"] = preview_output.reset_index(drop=True).equals(
         frame.reset_index(drop=True)
     )
+    preview_timestamp = datetime.now(timezone.utc).isoformat()
     preview_digest = _sha256_json(plan_core)
     return {
         **plan_core,
         "preview_digest": preview_digest,
-        "preview_token": preview_digest,
+        "preview_token": f"{preview_digest}|{preview_timestamp}",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "execution_status": "previewed",
         "user_confirmation": False,
@@ -2604,9 +2579,9 @@ def _verify_plan(
             and split_column in output_frame.columns
         )
         if valid:
-            parsed = pd.to_datetime(
-                output_frame[time_column], errors="coerce", utc=True
-            )
+            parsed = parse_datetime_series(
+                output_frame[time_column]
+            ).dt.tz_convert(None)
             split_values = output_frame[split_column].map(_normalize_partition)
             train_label = _normalize_partition(config.get("train_label"))
             test_label = _normalize_partition(config.get("test_label"))
@@ -3170,8 +3145,35 @@ def execute_remediation_plan(
             status.HTTP_428_PRECONDITION_REQUIRED,
             "Explicit confirmation is required before generating remediation outputs",
         )
-    if not isinstance(preview_token, str) or preview_token != plan.get("preview_token"):
+    # Parse composite token: hash|timestamp (using | as separator since timestamp contains .)
+    try:
+        expected_hash, expected_timestamp_str = preview_token.split("|", 1)
+    except ValueError:
+        raise _http_error(status.HTTP_409_CONFLICT, "Invalid preview token format")
+    # Validate token expiration
+    try:
+        expected_timestamp = datetime.fromisoformat(expected_timestamp_str)
+        # Ensure timestamp is timezone-aware (assume UTC if naive)
+        if expected_timestamp.tzinfo is None:
+            expected_timestamp = expected_timestamp.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        age_seconds = (now - expected_timestamp).total_seconds()
+        if age_seconds > settings.PREVIEW_TOKEN_TTL_SECONDS:
+            raise _http_error(
+                status.HTTP_409_CONFLICT,
+                f"Preview token expired (age: {int(age_seconds)}s, max: {settings.PREVIEW_TOKEN_TTL_SECONDS}s). Request a new preview.",
+            )
+    except ValueError:
+        raise _http_error(status.HTTP_409_CONFLICT, "Invalid preview token timestamp")
+    # Validate payload hash matches stored preview token
+    stored_token = plan.get("preview_token", "")
+    try:
+        stored_hash = stored_token.split("|", 1)[0]
+    except (ValueError, IndexError):
+        stored_hash = stored_token
+    if not hmac.compare_digest(expected_hash, stored_hash):
         raise _http_error(status.HTTP_409_CONFLICT, "The remediation preview token is invalid")
+
     if record.status == "completed" and record.operation_type == "consolidated_remediation":
         return _response_for_plan(record)
     if record.status != "previewed" or record.operation_type != "remediation_plan":

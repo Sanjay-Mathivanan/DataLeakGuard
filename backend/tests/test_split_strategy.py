@@ -2,6 +2,7 @@ import hashlib
 import io
 
 import pandas as pd
+import pytest
 from fastapi import status
 
 from app.db import models
@@ -45,6 +46,12 @@ def test_existing_split_analysis_validates_and_reports_contamination(client, tes
             "entity_column": "patient_id",
             "target_column": "target",
             "time_column": "event_time",
+            "contamination_key_columns": [
+                "patient_id",
+                "value",
+                "target",
+                "event_time",
+            ],
         },
     )
     assert response.status_code == status.HTTP_200_OK, response.text
@@ -153,6 +160,109 @@ def test_generate_split_is_deterministic_separate_and_audited(client, test_db):
     )
 
 
+def test_group_aware_split_preserves_composite_groups_and_original_source(client, test_db):
+    csv_content = (
+        "zone marker,cohort reference,measurement\n"
+        "north,cluster:1,1\n"
+        "north,cluster:1,2\n"
+        "north,cluster:1,3\n"
+        "north,cluster:1,4\n"
+        "north|east,cluster:2,5\n"
+        "north|east,cluster:2,6\n"
+        "north|east,cluster:2,7\n"
+        "north, east|cluster:2,8\n"
+        "north, east|cluster:2,9\n"
+        "south,cluster:4,10\n"
+    )
+    dataset = upload_dataset(client, csv_content)
+    source_path = ORIGINAL_DIR / dataset["storage_filename"]
+    source_before = source_path.read_bytes()
+    request_body = {
+        "test_ratio": 0.3,
+        "random_seed": 211,
+        "group_columns": ["zone marker", "cohort reference"],
+    }
+
+    first = client.post(
+        f"/api/v1/datasets/{dataset['id']}/split-strategies/generate",
+        json=request_body,
+    )
+    assert first.status_code == status.HTTP_201_CREATED, first.text
+    result = first.json()
+    assert result["group_aware"] is True
+    assert result["group_columns"] == request_body["group_columns"]
+    assert result["group_count"] == 4
+    assert 1 <= result["test_group_count"] < result["group_count"]
+    assert result["algorithm"] == "sha256_seeded_group_order_v1"
+    assert source_path.read_bytes() == source_before
+
+    output_path = PROCESSED_DIR / result["output_filename"]
+    output = pd.read_csv(output_path, dtype=str)
+    group_partitions = output.groupby(
+        request_body["group_columns"], dropna=False
+    )[result["split_column"]].nunique()
+    assert group_partitions.max() == 1
+    assert result["split_row_counts"] == {
+        "train": int((output[result["split_column"]] == "train").sum()),
+        "test": int((output[result["split_column"]] == "test").sum()),
+    }
+
+    repeated = client.post(
+        f"/api/v1/datasets/{dataset['id']}/split-strategies/generate",
+        json=request_body,
+    )
+    assert repeated.status_code == status.HTTP_201_CREATED, repeated.text
+    assert repeated.json()["id"] == result["id"]
+    assert repeated.json()["reused"] is True
+
+    analyzed = client.post(
+        f"/api/v1/datasets/{dataset['id']}/analyze/leakage",
+        json={
+            "split_strategy": "generated",
+            "split_operation_id": result["id"],
+            "entity_columns": request_body["group_columns"],
+        },
+    )
+    assert analyzed.status_code == status.HTTP_200_OK, analyzed.text
+    assert analyzed.json()["split_configuration"]["group_aware"] is True
+    assert analyzed.json()["split_configuration"]["group_columns"] == (
+        request_body["group_columns"]
+    )
+    assert source_path.read_bytes() == source_before
+
+
+@pytest.mark.parametrize(
+    ("csv_content", "group_columns", "expected_detail"),
+    [
+        (
+            "cohort key,measure\nalpha,1\n,2\nbeta,3\n",
+            ["cohort key"],
+            "non-missing",
+        ),
+        (
+            "cohort key,measure\nalpha,1\nbeta,2\n",
+            ["not in schema"],
+            "do not exist",
+        ),
+        (
+            "row token,measure\nr1,1\nr2,2\nr3,3\n",
+            ["row token"],
+            "uniquely identifies every row",
+        ),
+    ],
+)
+def test_group_aware_split_rejects_unusable_group_keys(
+    client, test_db, csv_content, group_columns, expected_detail
+):
+    dataset = upload_dataset(client, csv_content)
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/split-strategies/generate",
+        json={"group_columns": group_columns},
+    )
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert expected_detail in response.json()["detail"]
+
+
 def test_generated_split_can_be_selected_for_analysis(client, test_db):
     dataset = upload_dataset(client)
     generated = client.post(
@@ -187,6 +297,103 @@ def test_generated_split_can_be_selected_for_analysis(client, test_db):
         assert saved_dataset.profile["split_strategy"]["strategy"] == "generated"
     finally:
         db.close()
+
+
+def test_json_analysis_request_resolves_the_selected_generated_split(client, test_db):
+    dataset = upload_dataset(client)
+    generated = client.post(
+        f"/api/v1/datasets/{dataset['id']}/split-strategies/generate",
+        json={"test_ratio": 0.5, "random_seed": 29},
+    )
+    assert generated.status_code == status.HTTP_201_CREATED, generated.text
+    operation_id = generated.json()["id"]
+
+    analyzed = client.post(
+        f"/api/v1/datasets/{dataset['id']}/analyze/leakage",
+        json={
+            "split_strategy": "generated",
+            "split_operation_id": operation_id,
+            "entity_column": "patient_id",
+            "configuration_confirmed": True,
+        },
+    )
+
+    assert analyzed.status_code == status.HTTP_200_OK, analyzed.text
+    result = analyzed.json()
+    assert result["split_strategy"] == "generated"
+    assert result["split_configuration"]["split_operation_id"] == operation_id
+    assert result["analysis_configuration"]["entity_column"] == "patient_id"
+
+
+def test_json_analysis_request_rejects_unknown_split_operation_without_fallback(
+    client, test_db
+):
+    dataset = upload_dataset(client)
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/analyze/leakage",
+        json={
+            "split_strategy": "generated",
+            "split_operation_id": "unknown-operation",
+        },
+    )
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+    assert "split_strategy" not in response.json()
+
+
+def test_conflicting_json_and_query_analysis_configuration_is_rejected(client, test_db):
+    dataset = upload_dataset(client)
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/analyze/leakage",
+        params={"split_strategy": "none"},
+        json={"split_strategy": "generated", "split_operation_id": "unknown"},
+    )
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert "Conflicting analysis values" in response.json()["detail"]
+
+
+def test_generated_split_analysis_rejects_missing_invalid_and_cross_dataset_ids(
+    client, test_db
+):
+    first_dataset = upload_dataset(client)
+    second_dataset = upload_dataset(
+        client,
+        "id,group_ref,value\n"
+        "1,a,one\n"
+        "2,b,two\n"
+        "3,c,three\n",
+    )
+    generated = client.post(
+        f"/api/v1/datasets/{first_dataset['id']}/split-strategies/generate",
+        json={"test_ratio": 0.5, "random_seed": 17},
+    )
+    assert generated.status_code == status.HTTP_201_CREATED, generated.text
+    operation_id = generated.json()["id"]
+
+    missing = client.post(
+        f"/api/v1/datasets/{first_dataset['id']}/analyze/leakage",
+        params={"split_strategy": "generated"},
+    )
+    assert missing.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert "requires split_operation_id" in missing.json()["detail"]
+
+    invalid = client.post(
+        f"/api/v1/datasets/{first_dataset['id']}/analyze/leakage",
+        params={
+            "split_strategy": "generated",
+            "split_operation_id": "not-an-operation",
+        },
+    )
+    assert invalid.status_code == status.HTTP_404_NOT_FOUND
+
+    cross_dataset = client.post(
+        f"/api/v1/datasets/{second_dataset['id']}/analyze/leakage",
+        params={
+            "split_strategy": "generated",
+            "split_operation_id": operation_id,
+        },
+    )
+    assert cross_dataset.status_code == status.HTTP_404_NOT_FOUND
+    assert "split_strategy" not in cross_dataset.json()
 
 
 def test_no_split_skips_split_dependent_detectors_explicitly(client, test_db):

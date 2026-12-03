@@ -10,6 +10,104 @@ test('analysis setup uses a dataset-specific session key and does not invent unc
   assert.equal(loadConfirmedAnalysisSetup('dataset-17'), null);
 });
 
+test('analysis setup reads generated split strategy with valid operation', () => {
+  const originalWindow = globalThis.window;
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      sessionStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+      },
+    },
+  });
+  try {
+    const key = getAnalysisSetupStorageKey('dataset-17');
+    const generatedSplitOperation = {
+      id: 'split-op-1',
+      datasetId: 'dataset-17',
+      operationType: 'split_generation',
+      status: 'completed',
+      splitColumn: '__dataleakguard_split__',
+      testRatio: 0.25,
+      randomSeed: 17,
+      algorithm: 'sha256_seeded_row_order_v1',
+      rowCount: 8,
+      splitRowCounts: { train: 6, test: 2 },
+      inputFileSha256: 'source-digest',
+      outputFileSha256: 'output-digest',
+      outputFilename: 'generated.csv',
+      createdAt: '2026-11-03T10:00:00Z',
+      completedAt: '2026-11-03T10:00:05Z',
+      reused: false,
+    };
+    store.set(key, JSON.stringify({
+      confirmed: true,
+      targetColumn: 'readmitted_30d',
+      entityColumn: 'patient_id',
+      entityColumns: ['patient_id'],
+      contaminationKeyColumns: ['sample reference'],
+      splitColumn: '',
+      timeColumn: 'admission_date',
+      temporalObjective: 'future_prediction',
+      splitStrategy: 'generated',
+      splitRatio: 0.25,
+      splitSeed: 17,
+      splitOperation: generatedSplitOperation,
+      confirmedAt: '2026-11-03T10:00:00Z',
+    }));
+    const loaded = loadConfirmedAnalysisSetup('dataset-17');
+    assert.equal(loaded?.splitStrategy, 'generated');
+    assert.deepEqual(loaded?.splitOperation, generatedSplitOperation);
+    assert.equal(loaded?.splitOperation?.id, 'split-op-1');
+  } finally {
+    if (originalWindow === undefined) {
+      Reflect.deleteProperty(globalThis, 'window');
+    } else {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
+    }
+  }
+});
+
+test('analysis setup rejects a generated operation associated with another dataset', () => {
+  const originalWindow = globalThis.window;
+  const payload = {
+    confirmed: true,
+    targetColumn: '',
+    entityColumn: '',
+    splitColumn: '',
+    timeColumn: '',
+    splitStrategy: 'generated',
+    splitRatio: 0.2,
+    splitSeed: 42,
+    splitOperation: {
+      id: 'foreign-split-operation',
+      datasetId: 'different-dataset',
+      operationType: 'split_generation',
+      status: 'completed',
+    },
+    confirmedAt: '2026-11-03T10:00:00Z',
+  };
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      sessionStorage: {
+        getItem: () => JSON.stringify(payload),
+      },
+    },
+  });
+  try {
+    assert.equal(loadConfirmedAnalysisSetup('dataset-17'), null);
+  } finally {
+    if (originalWindow === undefined) {
+      Reflect.deleteProperty(globalThis, 'window');
+    } else {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
+    }
+  }
+});
+
 test('analysis setup reads only explicitly confirmed, supported split strategies', () => {
   const originalWindow = globalThis.window;
   const store = new Map<string, string>();

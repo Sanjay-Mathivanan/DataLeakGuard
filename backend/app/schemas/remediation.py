@@ -88,7 +88,7 @@ class RemediationPreviewRequest(BaseModel):
 
 
 class RemediationExecuteRequest(BaseModel):
-    preview_token: str = Field(min_length=64, max_length=64)
+    preview_token: str = Field(min_length=64, max_length=200)
     confirmed: bool
 
 

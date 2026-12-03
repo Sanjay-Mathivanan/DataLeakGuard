@@ -12,7 +12,8 @@ def save_model_artifact(content: bytes, filename: str) -> tuple[str, str, int]:
     suffix = Path(filename).suffix.lower()
     storage_filename = f"{uuid.uuid4()}{suffix}"
     path = MODEL_DIR / storage_filename
-    path.write_bytes(content)
+    with path.open("xb") as stream:
+        stream.write(content)
     return storage_filename, hashlib.sha256(content).hexdigest(), len(content)
 
 

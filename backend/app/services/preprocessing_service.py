@@ -16,6 +16,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core import dataset_service
+from app.core.config import settings
 from app.db import models
 from app.schemas.preprocessing import ImputationPreviewRequest
 from app.services.activity_service import record_user_event
@@ -303,7 +304,9 @@ def _build_imputation_plan(
         "protected_columns": sorted(protected_columns),
         "confirmed_analysis_configuration": confirmed_configuration,
     }
-    plan["preview_token"] = _sha256_json(plan)
+    preview_timestamp = datetime.now(timezone.utc).isoformat()
+    plan_hash = _sha256_json(plan)
+    plan["preview_token"] = f"{plan_hash}|{preview_timestamp}"
     return output, plan
 
 
@@ -363,11 +366,47 @@ def execute_train_only_imputation(
             detail="Explicit confirmation is required before generating the imputed copy",
         )
     output, plan = _build_imputation_plan(dataset=dataset, request=request, db=db)
-    if not hmac.compare_digest(plan["preview_token"], preview_token):
+    # Parse composite token: hash|timestamp (using | as separator since timestamp contains .)
+    try:
+        expected_hash, expected_timestamp_str = preview_token.split("|", 1)
+    except ValueError:
+        raise HTTPException(
+            status_code=409,
+            detail="Invalid preview token format",
+        )
+    # Validate token expiration
+    try:
+        expected_timestamp = datetime.fromisoformat(expected_timestamp_str)
+        # Ensure timestamp is timezone-aware (assume UTC if naive)
+        if expected_timestamp.tzinfo is None:
+            expected_timestamp = expected_timestamp.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        age_seconds = (now - expected_timestamp).total_seconds()
+        if age_seconds > settings.PREVIEW_TOKEN_TTL_SECONDS:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Preview token expired (age: {int(age_seconds)}s, max: {settings.PREVIEW_TOKEN_TTL_SECONDS}s). Request a new preview.",
+            )
+    except ValueError:
+        raise HTTPException(
+            status_code=409,
+            detail="Invalid preview token timestamp",
+        )
+    # Validate payload hash matches
+    # Compute hash from plan WITHOUT preview_token (which was added by _build_imputation_plan)
+    plan_for_hash = {k: v for k, v in plan.items() if k != "preview_token"}
+    plan_hash = _sha256_json(plan_for_hash)
+    if not hmac.compare_digest(expected_hash, plan_hash):
         raise HTTPException(
             status_code=409,
             detail="Imputation preview is stale; review the current preview before execution",
         )
+
+    # Extract hash from preview_token for idempotency check (timestamp varies)
+    try:
+        preview_token_hash = preview_token.split("|", 1)[0]
+    except (ValueError, IndexError):
+        preview_token_hash = preview_token
 
     for record in (
         db.query(models.RepairRecord)
@@ -379,18 +418,23 @@ def execute_train_only_imputation(
         .all()
     ):
         metadata = record.operation_metadata
-        if (
-            isinstance(metadata, dict)
-            and metadata.get("preview_token") == preview_token
-            and record.output_filename
-            and record.output_file_sha256
-        ):
-            output_path = PROCESSED_DIR / record.output_filename
+        if isinstance(metadata, dict):
+            stored_token = metadata.get("preview_token", "")
+            try:
+                stored_hash = stored_token.split("|", 1)[0]
+            except (ValueError, IndexError):
+                stored_hash = stored_token
             if (
-                output_path.is_file()
-                and compute_file_sha256(output_path) == record.output_file_sha256
+                hmac.compare_digest(preview_token_hash, stored_hash)
+                and record.output_filename
+                and record.output_file_sha256
             ):
-                return _operation_response(record)
+                output_path = PROCESSED_DIR / record.output_filename
+                if (
+                    output_path.is_file()
+                    and compute_file_sha256(output_path) == record.output_file_sha256
+                ):
+                    return _operation_response(record)
 
     operation_id = str(uuid.uuid4())
     output_filename = f"dlg_imputed_{operation_id}.csv"

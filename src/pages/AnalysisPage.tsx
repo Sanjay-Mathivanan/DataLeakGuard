@@ -59,6 +59,7 @@ const statusLabels: Record<string, string> = {
   needs_configuration: 'Needs configuration',
   running: 'Running',
   completed: 'Completed',
+  review_required: 'Review required',
   failed: 'Failed',
   skipped: 'Skipped'
 };
@@ -77,6 +78,7 @@ export const AnalysisPage: React.FC = () => {
   const [splitStrategy, setSplitStrategy] = useState<SplitStrategy>('none');
   const [splitRatio, setSplitRatio] = useState(0.2);
   const [splitSeed, setSplitSeed] = useState(42);
+  const [groupAwareSplit, setGroupAwareSplit] = useState(false);
   const [splitGenerationConfirmed, setSplitGenerationConfirmed] = useState(false);
   const [isGeneratingSplit, setIsGeneratingSplit] = useState(false);
   const [splitGenerationError, setSplitGenerationError] = useState<string | null>(null);
@@ -93,6 +95,7 @@ export const AnalysisPage: React.FC = () => {
     targetColumn?: string;
     timeColumn?: string;
     temporalObjective?: TemporalEvaluationObjective;
+    duplicateExclusionColumns?: string[];
     contaminationKeyColumns?: string[];
   } | null>(null);
   const [selection, setSelection] = useState<Record<ColumnSelection, string>>({
@@ -102,6 +105,7 @@ export const AnalysisPage: React.FC = () => {
     timeColumn: ''
   });
   const [entityColumns, setEntityColumns] = useState<string[]>([]);
+  const [duplicateExclusionColumns, setDuplicateExclusionColumns] = useState<string[]>([]);
   const [contaminationKeyColumns, setContaminationKeyColumns] = useState<string[]>([]);
 
   useEffect(() => {
@@ -121,7 +125,8 @@ export const AnalysisPage: React.FC = () => {
     setSplitStrategy(setup?.splitStrategy ?? 'none');
     setSplitRatio(setup?.splitRatio ?? 0.2);
     setSplitSeed(setup?.splitSeed ?? 42);
-    setSplitGenerationConfirmed(false);
+    setGroupAwareSplit(setup?.groupAwareSplit ?? false);
+    setSplitGenerationConfirmed(!!setup?.splitOperation);
     setIsGeneratingSplit(false);
     setSplitGenerationError(null);
     setSplitOperation(setup?.splitOperation ?? null);
@@ -136,6 +141,7 @@ export const AnalysisPage: React.FC = () => {
       setup?.entityColumn ? [setup.entityColumn] : []
     ));
     setContaminationKeyColumns(setup?.contaminationKeyColumns ?? []);
+    setDuplicateExclusionColumns(setup?.duplicateExclusionColumns ?? []);
 
     if (!id) {
       setLoadError('No dataset was selected.');
@@ -186,6 +192,7 @@ export const AnalysisPage: React.FC = () => {
     ...(selection.targetColumn ? { targetColumn: selection.targetColumn } : {}),
     ...(selection.timeColumn ? { timeColumn: selection.timeColumn } : {}),
     ...(selection.timeColumn ? { temporalObjective } : {}),
+    ...(duplicateExclusionColumns.length ? { duplicateExclusionColumns } : {}),
     ...(contaminationKeyColumns.length ? { contaminationKeyColumns } : {}),
     configurationConfirmed,
     splitStrategy,
@@ -195,6 +202,7 @@ export const AnalysisPage: React.FC = () => {
   }), [
     selection,
     entityColumns,
+    duplicateExclusionColumns,
     contaminationKeyColumns,
     splitStrategy,
     splitOperation,
@@ -206,6 +214,10 @@ export const AnalysisPage: React.FC = () => {
     setSelection((previous) => ({ ...previous, [key]: value }));
     if (key === 'entityColumn') {
       setEntityColumns(value ? [value] : []);
+      if (groupAwareSplit) {
+        setSplitOperation(null);
+        setSplitGenerationConfirmed(false);
+      }
     }
     setConfigurationConfirmed(false);
     setAnalysisResult(null);
@@ -227,6 +239,10 @@ export const AnalysisPage: React.FC = () => {
 
   const handleGenerateSplit = async () => {
     if (!id || !splitGenerationConfirmed || isGeneratingSplit) return;
+    if (groupAwareSplit && !entityColumns.length && !selection.entityColumn) {
+      setSplitGenerationError('Select an entity/group key before generating a group-aware split.');
+      return;
+    }
     setIsGeneratingSplit(true);
     setSplitGenerationError(null);
     setSplitOperation(null);
@@ -236,6 +252,13 @@ export const AnalysisPage: React.FC = () => {
       const operation = await generateDatasetSplit(id, {
         testRatio: splitRatio,
         randomSeed: splitSeed,
+        ...(groupAwareSplit
+          ? {
+              groupColumns: entityColumns.length
+                ? entityColumns
+                : [selection.entityColumn],
+            }
+          : {}),
       });
       setSplitOperation(operation);
       success(
@@ -286,7 +309,7 @@ export const AnalysisPage: React.FC = () => {
   );
   const completedCount = stages.filter((stage) => stage.status === 'completed').length;
   const attemptedCount = stages.filter((stage) =>
-    ['completed', 'failed', 'running'].includes(stage.status)
+    ['completed', 'review_required', 'failed', 'running'].includes(stage.status)
   ).length;
   const isCompleted = analysisResult !== null && !isRunning;
   const columns = dataset?.columns ?? [];
@@ -476,8 +499,27 @@ export const AnalysisPage: React.FC = () => {
                 />
               </div>
             )}
+            {splitStrategy === 'generated' && (
+              <label className="mt-4 flex max-w-2xl items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs font-semibold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={groupAwareSplit}
+                  disabled={!entityColumns.length && !selection.entityColumn}
+                  onChange={(event) => {
+                    setGroupAwareSplit(event.target.checked);
+                    setSplitOperation(null);
+                    setSplitGenerationConfirmed(false);
+                    setConfigurationConfirmed(false);
+                    setAnalysisResult(null);
+                  }}
+                  className="mt-0.5"
+                />
+                Keep the configured entity/group key together when generating the split.
+              </label>
+            )}
             <SplitStrategyPanel
               strategy={splitStrategy}
+              groupAware={groupAwareSplit}
               onStrategyChange={updateSplitStrategy}
               testRatio={splitRatio}
               randomSeed={splitSeed}
@@ -631,17 +673,18 @@ export const AnalysisPage: React.FC = () => {
                     <p className="text-[11px] text-slate-500">{stage.description}</p>
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
-                    {stage.status === 'completed' && (
-                      <span className="text-[11px] text-emerald-700 font-mono">
+                    {['completed', 'review_required'].includes(stage.status) && (
+                      <span className={`text-[11px] font-mono ${stage.status === 'completed' ? 'text-emerald-700' : 'text-amber-700'}`}>
                         {stage.findingsCount} findings
                       </span>
                     )}
-                    {stage.status === 'failed' && <AlertTriangle className="w-4 h-4 text-rose-600" />}
+                    {['failed', 'review_required'].includes(stage.status)
+                      && <AlertTriangle className={`w-4 h-4 ${stage.status === 'failed' ? 'text-rose-600' : 'text-amber-600'}`} />}
                     {stage.status === 'completed' && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
                     {stage.status === 'running' && <Clock className="w-4 h-4 text-teal-600 animate-spin" />}
                     <span className={`text-[11px] font-mono ${
                       stage.status === 'failed' ? 'text-rose-700' :
-                      stage.status === 'needs_configuration' ? 'text-amber-700' :
+                      ['needs_configuration', 'review_required'].includes(stage.status) ? 'text-amber-700' :
                       stage.status === 'completed' ? 'text-emerald-700' : 'text-slate-500'
                     }`}>
                       {statusLabels[stage.status]}

@@ -7,7 +7,8 @@ import {
   TrendingUp,
   Sliders,
   Layers,
-  BarChart2
+  BarChart2,
+  AlertCircle
 } from 'lucide-react';
 import {
   BarChart,
@@ -116,6 +117,18 @@ export const DistributionShiftPage: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
+      {/* Disclaimer Banner */}
+      <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+        <div className="text-sm text-amber-800">
+          <p className="font-semibold">Simulation Notice:</p>
+          <p className="mt-1">
+            This page displays <strong>simulated distribution shift data</strong> for demonstration purposes.
+            Dataset comparisons are persisted, but PSI calculations, OOD detection, and drift scoring
+            are <strong>not implemented as backend workflows</strong> in this deployment.
+          </p>
+        </div>
+      </div>
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
