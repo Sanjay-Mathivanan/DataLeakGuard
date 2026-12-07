@@ -1,3 +1,4 @@
+import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -20,6 +21,7 @@ import { StatusBadge } from '../components/common/StatusBadge';
 import { SeverityBadge } from '../components/common/SeverityBadge';
 import { CardSkeleton } from '../components/common/LoadingSkeleton';
 import { useToast } from '../context/ToastContext';
+import { formatDateTime, CopyableId } from '../components/common/ListPagination';
 
 export const ReportDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -70,7 +72,7 @@ export const ReportDetailPage: React.FC = () => {
         <p>{loadError}</p>
         <button
           onClick={() => navigate('/reports')}
-          className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors"
+          className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors button-primary"
         >
           Return to Reports
         </button>
@@ -84,7 +86,7 @@ export const ReportDetailPage: React.FC = () => {
         <p className="text-slate-600">Report not found.</p>
         <button
           onClick={() => navigate('/reports')}
-          className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors shadow-xs"
+          className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors shadow-xs button-primary"
         >
           Return to Reports
         </button>
@@ -121,7 +123,7 @@ export const ReportDetailPage: React.FC = () => {
   ] as const;
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto animate-in fade-in duration-200">
+    <div className="report-document mx-auto max-w-5xl space-y-6 animate-in fade-in duration-200">
       {/* Top Action Bar */}
       <div className="flex items-center justify-between gap-4 print:hidden">
         <button
@@ -129,10 +131,13 @@ export const ReportDetailPage: React.FC = () => {
           className="flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-900 font-medium transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Back to Assurance Reports</span>
+          <span>Back to Reports</span>
         </button>
 
         <div className="flex items-center gap-2">
+          <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50">
+            <Printer className="h-3.5 w-3.5" />Print
+          </button>
           {(['pdf', 'csv', 'json', 'html'] as const).map((format) => (
             <button
               key={format}
@@ -146,25 +151,21 @@ export const ReportDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Formal Assurance Report Document Canvas */}
+      {/* Formal Report Document Canvas */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 shadow-xs space-y-8 print:border-none print:bg-white print:text-black">
         {/* Document Header */}
-        <div className="border-b border-slate-200 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="border-b border-slate-200 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-teal-700 font-mono text-xs uppercase tracking-widest font-bold mb-1">
+            <div className="flex items-center gap-2 text-blue-700 font-mono text-xs uppercase tracking-widest font-bold mb-1">
               <ShieldAlert className="w-4 h-4" />
               <span>DATALEAKGUARD-CV</span>
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 font-mono">
-              Persisted Dataset Integrity Snapshot
-            </h1>
-            <p className="text-xs text-slate-500 mt-1">
-              Document Reference: {report.id} · Created {report.createdAt}
-            </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">{report.title || 'Persisted evidence report'}</h1>
+          <p className="mt-1 text-xs text-slate-500">Snapshot created {formatDateTime(report.createdAt)} · <CopyableId value={report.id} /></p>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-right shrink-0">
-            <span className="text-[10px] uppercase font-mono text-slate-500 block">Assessment</span>
+            <span className="text-[10px] uppercase font-mono text-slate-500 block">Recorded disposition</span>
             <div className="flex items-center justify-end gap-2 mt-1">
               <span className={`text-sm font-bold font-mono px-2.5 py-0.5 rounded ${
                 report.disposition === 'ACCEPT'
@@ -176,34 +177,98 @@ export const ReportDetailPage: React.FC = () => {
                 {report.disposition}
               </span>
             </div>
-            <span className="text-[10px] text-slate-500 font-mono block mt-1">
-              Confidence: {report.confidenceScore == null ? 'Not assessed' : `${report.confidenceScore}%`}
-            </span>
+            <span className="text-[10px] text-slate-500 font-mono block mt-1">Project-defined recommendation</span>
           </div>
         </div>
+        <p className="print:hidden rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] px-3 py-2 text-xs text-slate-600">
+          This view reflects the report snapshot recorded at creation time. It does not refresh historical measurements from current dataset state.
+        </p>
 
         {/* Target Manifest Overview */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
           <div>
-            <span className="text-slate-500 block text-[10px] font-mono uppercase">Target Dataset</span>
+            <span className="text-slate-500 block text-[10px] font-mono uppercase">Dataset in snapshot</span>
             <span className="font-semibold text-slate-900 mt-0.5 block truncate">{report.datasetName}</span>
           </div>
           <div>
-            <span className="text-slate-500 block text-[10px] font-mono uppercase">Model Evaluation</span>
+            <span className="text-slate-500 block text-[10px] font-mono uppercase">Associated model</span>
             <span className="font-semibold text-slate-900 mt-0.5 block truncate">{report.modelName}</span>
           </div>
           <div>
-            <span className="text-slate-500 block text-[10px] font-mono uppercase">Risk Assessment</span>
+            <span className="text-slate-500 block text-[10px] font-mono uppercase">Recorded recommendation</span>
             <span className="font-mono font-bold text-slate-700 mt-0.5 block">{report.projectDefinedRisk}</span>
           </div>
           <div>
-            <span className="text-slate-500 block text-[10px] font-mono uppercase">Model Evaluation</span>
-            <span className="font-mono font-bold text-slate-700 mt-0.5 block">Not configured</span>
+            <span className="text-slate-500 block text-[10px] font-mono uppercase">Snapshot scope</span>
+            <span className="font-mono font-bold text-slate-700 mt-0.5 block">Historical record</span>
           </div>
         </div>
 
+      <WorkspaceViews label="Report views" views={[
+{title: "Summary", content: <>
+        {/* Section 1: Executive Summary */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider">
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">01.</span>
+            <span>Executive Summary</span>
+          </h2>
+          <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-4 rounded-lg border border-slate-200">
+            {report.executiveSummary}
+          </p>
+        </section>
+
+        {/* Section 2: Dataset Integrity */}
+        <section className="space-y-2">
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">02.</span>
+            <span>Dataset Integrity</span>
+          </h2>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            {report.sections.datasetIntegrity}
+          </p>
+        </section>
+
+</>},
+{title: "Findings", content: <>
+        {/* Section 3: Leakage Findings */}
+        <section className="space-y-2">
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">03.</span>
+            <span>Persisted Impact Counts</span>
+          </h2>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            {report.sections.leakageFindings}
+          </p>
+          {report.persistedContent?.impact.length ? (
+            <div className="space-y-3 pt-2">
+              {report.persistedContent.impact.map((metrics, index) => (
+                <div key={report.persistedContent?.datasets[index]?.id ?? index} className="rounded-lg border border-slate-200 p-3">
+                  <p className="mb-2 text-[11px] font-semibold text-slate-700">
+                    {report.persistedContent?.datasets[index]?.name ?? `Persisted metric group ${index + 1}`}
+                  </p>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                    {Object.entries(metrics).map(([key, value]) => (
+                      <div key={key} className="p-2.5 bg-slate-50 rounded border border-slate-200 text-[11px]">
+                        <span className="text-slate-500 block">{impactLabels[key] ?? key}</span>
+                        <span className="font-bold text-slate-800">{value.toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="pt-2 text-xs text-slate-600">Persisted impact counts are not available in this report.</p>
+          )}
+          <p className="text-[11px] text-slate-500">
+            Severity-level counts and full finding evidence are not included in this persisted report snapshot.
+          </p>
+        </section>
+
+</>},
+{title: "Additional evidence", content: <>
+        <section className="space-y-2">
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
             Persisted Dataset Manifest
           </h2>
           {report.persistedContent?.datasets.length ? (
@@ -235,7 +300,7 @@ export const ReportDetailPage: React.FC = () => {
         </section>
 
         <section className="space-y-3">
-          <h2 className="text-sm font-bold font-mono uppercase tracking-wider text-slate-900">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-900">
             Persisted profiling, analysis, remediation and verification
           </h2>
           {datasetReports.length ? datasetReports.map((datasetReport, index) => {
@@ -270,67 +335,11 @@ export const ReportDetailPage: React.FC = () => {
           )}
         </section>
 
-        {/* Section 1: Executive Summary */}
-        <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">01.</span>
-            <span>Executive Summary</span>
-          </h2>
-          <p className="text-xs text-slate-700 leading-relaxed bg-slate-50 p-4 rounded-lg border border-slate-200">
-            {report.executiveSummary}
-          </p>
-        </section>
-
-        {/* Section 2: Dataset Integrity */}
-        <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">02.</span>
-            <span>Dataset Integrity</span>
-          </h2>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            {report.sections.datasetIntegrity}
-          </p>
-        </section>
-
-        {/* Section 3: Leakage Findings */}
-        <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">03.</span>
-            <span>Persisted Impact Counts</span>
-          </h2>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            {report.sections.leakageFindings}
-          </p>
-          {report.persistedContent?.impact.length ? (
-            <div className="space-y-3 pt-2">
-              {report.persistedContent.impact.map((metrics, index) => (
-                <div key={report.persistedContent?.datasets[index]?.id ?? index} className="rounded-lg border border-slate-200 p-3">
-                  <p className="mb-2 text-[11px] font-semibold text-slate-700">
-                    {report.persistedContent?.datasets[index]?.name ?? `Persisted metric group ${index + 1}`}
-                  </p>
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                    {Object.entries(metrics).map(([key, value]) => (
-                      <div key={key} className="p-2.5 bg-slate-50 rounded border border-slate-200 text-[11px]">
-                        <span className="text-slate-500 block">{impactLabels[key] ?? key}</span>
-                        <span className="font-bold text-slate-800">{value.toLocaleString()}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="pt-2 text-xs text-slate-600">Persisted impact counts are not available in this report.</p>
-          )}
-          <p className="text-[11px] text-slate-500">
-            Severity-level counts and full finding evidence are not included in this persisted report snapshot.
-          </p>
-        </section>
 
         {/* Section 4: Dataset Anomalies */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">04.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">04.</span>
             <span>Dataset Anomalies</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -340,8 +349,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 5: Model Integrity */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">05.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">05.</span>
             <span>Model Integrity</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -351,8 +360,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 6: Inference Provenance */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">06.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">06.</span>
             <span>Inference Provenance</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -362,8 +371,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 7: Distribution Shift */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">07.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">07.</span>
             <span>Distribution Shift</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -373,8 +382,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 8: Performance Impact */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">08.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">08.</span>
             <span>Performance Impact</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -384,8 +393,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 9: Evidence */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">09.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">09.</span>
             <span>Evidence</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -395,8 +404,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 10: Risk Assessment */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">10.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">10.</span>
             <span>Risk Assessment</span>
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
@@ -406,8 +415,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 11: Limitations */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">11.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">11.</span>
             <span>Limitations</span>
           </h2>
           <ul className="list-disc list-inside space-y-1 text-xs text-slate-600 bg-slate-50 p-4 rounded-lg border border-slate-200">
@@ -419,8 +428,8 @@ export const ReportDetailPage: React.FC = () => {
 
         {/* Section 12: Recommended Disposition */}
         <section className="space-y-2">
-          <h2 className="text-sm font-bold font-mono text-slate-900 uppercase tracking-wider flex items-center gap-2">
-            <span className="text-teal-700">12.</span>
+          <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <span className="text-blue-700">12.</span>
             <span>Recommended Disposition</span>
           </h2>
           <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/70 text-xs text-amber-900 space-y-2">
@@ -436,6 +445,7 @@ export const ReportDetailPage: React.FC = () => {
           </div>
         </section>
 
+</>}]}/>
         {/* Document Footer */}
         <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between text-[11px] font-mono text-slate-500">
           <span>Generated by DataLeakGuard-CV from persisted application records</span>

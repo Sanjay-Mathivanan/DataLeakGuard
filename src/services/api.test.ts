@@ -1665,7 +1665,7 @@ test('report detail and download use the owner-scoped persisted report endpoints
 
 test('distribution comparison exposes persisted metrics and leaves unsupported metrics unavailable', async () => {
   await withMockFetch(async (input) => {
-    assert.equal(String(input), '/api/v1/distribution-comparisons');
+    assert.equal(String(input), '/api/v1/distribution-comparisons?skip=0&limit=1');
     return new Response(JSON.stringify([{
       id: 'comparison-1',
       reference_dataset_id: 'dataset-reference',
@@ -1680,7 +1680,9 @@ test('distribution comparison exposes persisted metrics and leaves unsupported m
     assert.equal(result.psiScore, 0.24);
     assert.equal(result.wassersteinDistance, null);
     assert.equal(result.oodRate, null);
-    assert.equal(result.overallShiftDetected, true);
+    assert.equal(result.overallShiftDetected, null);
+    assert.equal(result.shiftLevel, 'Metrics recorded');
+    assert.ok(result.featureShifts.every((feature) => feature.status === 'Recorded' && feature.threshold === null));
     assert.deepEqual(result.featureShifts.map(({ featureName, metricKind, driftScore }) => ({
       featureName, metricKind, driftScore,
     })), [

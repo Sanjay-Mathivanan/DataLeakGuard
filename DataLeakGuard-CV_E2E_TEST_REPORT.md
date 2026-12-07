@@ -1,6 +1,28 @@
 # DataLeakGuard-CV End-to-End Test Report
 
+## Phase 3 validation — December 7, 2026
+
+Final integrated backend suite: **468 passed, 25 skipped** using `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` plus fixture-owned temporary DB/storage. Four focused follow-up regressions passed for quarantine chaining, cross-owner artifact source rejection, concurrent provenance nonce replay, and comparison-history paging/ownership. `npm run lint` and production build passed (2,296 modules transformed). Frontend `npm test` was not run because the known Node initialization blocker (`uv_os_get_passwd` / `ENOMEM`) prevents assertions. No browser/visual validation was performed.
+
+The previous distribution-comparison HTTP 500 was not reproduced under the disposable schema; root cause remains unknown and is not claimed fixed. Worker-image-dependent tests were skipped. Protected `backend/test.db` was not accessed; historical preservation remains uncertified.
+
+**December 3, 2026:** Feature-page browser smoke: six routes passed overflow checks at 1440, 1024, 768, and 390 px with a production bundle and intercepted API calls. No backend, screenshots, or live inference validation.
+
+**UI design smoke check, December 3, 2026:** A Playwright session against the Vite frontend intercepted API requests with explicit test-only responses. Dashboard overflow checks passed at 1440, 1024, 768, and 390px; mobile navigation to Model Integrity and desktop sidebar collapse passed. This was a mocked frontend visual/interaction check only—not a backend-integrated workflow or production-data test.
+
+**Database safety follow-up, December 3, 2026:** Application configuration
+now fails closed if `DATABASE_URL` is absent; tests still require
+`DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and use temporary per-test/E2E
+resources. Focused configuration/isolation validation passed **15 tests**;
+the missing test-URL bootstrap failed closed as expected. The prior
+`backend/test.db` modification remains unexplained and cannot be certified
+preserved without a pre-change baseline. This improvement prevents the
+implicit-default path going forward; it does not identify the historical
+writer. No full backend or browser suite was run for this change.
+
 **Historical browser run before Docker continuation (December 2, 2026):** Chromium uploaded real generated `.onnx`, `.pt`, `.pth` and `.torchscript` artifacts through the page, checked hashes/history; unsupported upload failed; five scenarios passed. Behavioral browser workflows were not part of that run. A later Docker-backed six-scenario verification is recorded in the dated addendum at the end of this report and supersedes this limited status. Earlier browser results below are historical.
+
+**Inference Provenance verification (December 3, 2026):** Backend focused API/worker tests passed **14**, including actual pinned-Docker ONNX, PyTorch `linear-f32-v1`, and TorchScript outputs; frontend test suite **115 passed**, TypeScript and production build passed. No browser test of the new provenance UI was run. During separate disposable test activity, the repository's `backend/test.db` hash changed; task-start hash is unavailable and the writer/cause is unknown. Do not interpret those historical results as proof the database was untouched. The database configuration safety improvement is recorded above; it does not determine the historical writer.
 
 **Generated:** 2026-10-29T12:35:00+05:30  
 **Browser:** Playwright-backed VS Code browser, Chromium  
@@ -1635,3 +1657,43 @@ The earlier “Browser/E2E not run” table above is historical and remains unch
 | Worker security | Included in full backend suite; tests inspect actual container configuration and Linux process/cgroup state and exercise no-network, read-only, non-root, capabilities, no-new-privileges, seccomp, CPU/memory/PID, timeout, output limit and cleanup | Passed as part of 454 tests. |
 
 The browser harness uses a new temporary database, model vault and synthetic fixture models. The test commands configured isolated test databases. A read-only post-run SHA-256 audit over 13,749 database/storage entries nevertheless found one changed file, `backend/test.db`, already dirty before the continuation; none were missing. Cause is undetermined, and the file was not restored/altered after discovery. Existing DB preservation is therefore not certified; inspect it before further tests. No project artifact vault file changed in the comparison. Full exact setup, tested immutable Docker image ID, endpoint contracts, worker limitations and reproducer are in `STEP_8_MODEL_INTEGRITY.md`. These results are specific to the tested Windows/WSL2 Docker Desktop environment; another deployment requires its own isolation verification.
+
+## UI transformation continuation — 2026-12-04
+
+This frontend-only continuation passed `rtk proxy npm test` (115 passed), `rtk proxy npm run lint` (`tsc --noEmit`), and a production build (2,288 modules). Browser automation and screenshots were not run, as prohibited by the task. No live API integration, signing, clipboard execution, repair, split generation, or visual browser review is claimed. Refer to `update.d/2026-12-04-complete-ui-ux-transformation.md`; manual UI review remains pending.
+## Phase 2 sequential repair validation — December 5, 2026
+
+| Check | Result |
+|---|---|
+| Disposable backend API tests: group repair then chronological repair; reverse order; infeasible group/time cutoff | **3 passed**, 20 deselected. `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` was set before imports; fixtures used pytest temporary SQLite/storage. |
+| Frontend unit/component suite | Not rerun. Known Node 26.13.1 `uv_os_get_passwd` / `ENOMEM` failure occurs before assertions; earlier passing results do not validate this continuation. |
+| TypeScript (`npm run lint`) | Passed (`tsc --noEmit`). |
+| Production build | Passed; 2,296 modules transformed, output directed to a temporary directory. |
+| Browser/screenshot validation | Not performed. |
+
+The sequential tests exercise separate preview/apply API plans against the same unchanged dataset ID. Verified split constraints are retained in the existing dataset profile JSON with the source SHA-256, and each subsequent result is checked for both group isolation and chronology. Operations still generate outputs from the immutable uploaded original, not by feeding the previous artifact back as the next source. This limitation and lack of automatic constraint lineage for re-uploaded child datasets remain explicit.
+
+Database safety: the protected database was not accessed during this continuation. No metadata fingerprint was attempted because the prior execution reported the file locked and its preservation uncertified. The earlier accidental `Get-Content backend/test.db` read and its disclosure are documented without reproducing contents; no write by that command was reported.
+
+### Phase 2 artifact-to-artifact repair continuation — December 5, 2026
+
+| Check | Result |
+|---|---|
+| Focused disposable artifact-lineage API regressions | **4 passed, 20 deselected** |
+| Frontend `npm run lint` (`tsc --noEmit`) | Passed |
+| Production build | Passed; output directed to `%TEMP%\DLCV-phase2-lineage-build-20261205` |
+| Frontend unit suite | Not rerun; unchanged Node initialization failure (`uv_os_get_passwd` / `ENOMEM`) means no assertions ran in this continuation |
+| Browser, screenshots, visual review | Not performed |
+
+The API tests chain the actual group-repair output into the chronological preview/execution and inspect resulting data, output hashes, row count and both constraints. A reverse sequence with an entity spanning the cutoff is explicitly rejected with HTTP 409. Cross-dataset artifact selection returns 404; content changed after output creation fails hash verification. Test DB bootstrap used `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and the existing fixture's per-test SQLite/storage temporary directories. No schema migration or dependencies were added. Original uploads remained unchanged in the sequential cases.
+
+Only same-dataset, explicitly selected artifacts are supported; hash-based lineage association for re-uploaded files is not implemented. Older successful artifacts without lineage can be selected but do not transfer constraints. The protected database was not accessed during this continuation. Historical preservation is not certified; the prior accidental file-read incident remains disclosed above. Manual visual review and complete project Markdown review remain pending.
+
+Final focused backend validation after the artifact-lineage changes: complete `backend/tests/test_remediation_plans.py` **24 passed** using explicit in-memory test DB configuration and fixture-owned temporary storage. This is separate from and supersedes the earlier 4-test selected run above.
+
+### Phase 2 final closure — December 5, 2026
+
+Focused final command ran three disposable API tests: duplicate-row removal followed by group and chronological artifact chaining; source-artifact modification between preview and execution; and infeasible chronological→group repair. **3 passed.** Results inspect output bytes and hash binding, assert removed rows do not reappear, check joint constraints for the feasible chain, and verify original/intermediate immutability. Tests used `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` before imports and pytest temporary database/storage fixtures. `npm run lint` passed; production build passed with 2,296 modules transformed into `%TEMP%\dlcv-phase2-closure-build-20261205`. Frontend unit tests were not retried because the unchanged Node `uv_os_get_passwd` / `ENOMEM` failure occurs before assertions. No browser or visual review was performed. Protected `backend/test.db` was not accessed in this closure; historical preservation remains uncertified. Prior accidental read and unavailable pre-test fingerprint remain disclosed. Quarantine artifact continuation was not specifically tested; standalone quarantine management and optional row-level/cross-dataset heatmaps remain deferred.
+# Phase 3 frontend continuation — December 7, 2026
+
+`npm run lint` (`tsc --noEmit`): passed. `npm run build -- --outDir C:\Users\sanja\AppData\Local\Temp\dataleakguard-phase3-ui-build-20261207`: passed; 2,296 modules transformed. Frontend unit tests were not run due the known Node `uv_os_get_passwd` / `ENOMEM` initialization blocker; no assertions are claimed for the new tensor editor test. Backend tests were not repeated because no backend code changed. Browser/manual visual review was not performed. The historical Distribution Shift HTTP 500 remains unreproduced and unresolved. The earlier 468-pass/25-skip backend suite and four focused tests are prior-session results, not validation of this frontend continuation.

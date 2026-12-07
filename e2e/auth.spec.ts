@@ -71,12 +71,12 @@ test.describe('Authentication', () => {
     console.log('TOASTS:', toasts);
 
     await expect(page).toHaveURL('/dashboard');
-    await expect(page.locator('text=Dataset Integrity Overview')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Security overview' })).toBeVisible();
   });
 
   test('should login with existing credentials', async ({ authenticatedPage }) => {
     await expect(authenticatedPage).toHaveURL('/dashboard');
-    await expect(authenticatedPage.locator('text=Dataset Integrity Overview')).toBeVisible();
+    await expect(authenticatedPage.getByRole('heading', { name: 'Security overview' })).toBeVisible();
   });
 
   test('should logout and redirect to login', async ({ authenticatedPage }) => {

@@ -1,3 +1,4 @@
+import { formatDateTime } from '../common/ListPagination';
 import React, { useEffect, useState } from 'react';
 import { DatasetHistoryPage } from '../../types';
 import { getDatasetHistoryPage } from '../../services/api';
@@ -161,7 +162,7 @@ export const DatasetHistoryTimeline: React.FC<{ datasetId: string }> = ({ datase
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h4 className="text-xs font-semibold capitalize text-slate-900">
-                        {item.eventType.replaceAll('_', ' ')}
+                        <span title={item.eventType}>{item.eventType.replaceAll('_', ' ').replace(/^./, letter => letter.toUpperCase())}</span>
                       </h4>
                       <p className="mt-1 text-[11px] text-slate-500">
                         {item.datasetName || `Dataset ${item.datasetId}`}
@@ -172,8 +173,8 @@ export const DatasetHistoryTimeline: React.FC<{ datasetId: string }> = ({ datase
                     </span>
                   </div>
                   <p className="mt-2 text-[11px] text-slate-600">
-                    {item.createdAt ? new Date(item.completedAt ?? item.createdAt).toLocaleString() : 'Timestamp unavailable'}
-                    {item.completedAt && ` · started ${new Date(item.createdAt).toLocaleString()}`}
+                    {item.createdAt ? formatDateTime(item.completedAt ?? item.createdAt) : 'Timestamp unavailable'}
+                    {item.completedAt && ` · started ${formatDateTime(item.createdAt)}`}
                   </p>
                   <details className="mt-3 border-t border-slate-100 pt-2">
                     <summary className="cursor-pointer text-[11px] font-medium text-teal-800">

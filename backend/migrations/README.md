@@ -1,9 +1,17 @@
 # SQLite migrations
 
-The application currently defaults to SQLite (`sqlite:///./test.db`). When
-the backend is started from `backend/`, that resolves to `backend/test.db`.
-There is no Alembic or application-startup migration runner in this project.
-Migrations are explicit and must not run automatically at import or startup.
+The application requires an explicitly configured `DATABASE_URL`; there is no
+silent database fallback. For local development, `backend/.env.example` shows
+`sqlite:///./dataleakguard_dev.sqlite`, resolved relative to the backend process
+working directory. Backend pytest configuration is separate:
+`DLCV_TEST_DATABASE_URL=sqlite:///:memory:` is mandatory, and API tests use
+private per-test temporary SQLite files.
+
+`backend/test.db` is a tracked file with uncertified historical contents. Do
+not use it as a test database or as a disposable migration-validation target.
+The original cause of its prior modification remains unknown. There is no
+Alembic or application-startup migration runner; migrations are explicit and
+must not run automatically at import or startup.
 
 ## Add repair operation metadata
 

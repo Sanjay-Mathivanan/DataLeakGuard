@@ -11,6 +11,7 @@ from app.core.config import Settings
 def test_rate_limit_storage_configuration_accepts_memory_uri():
     settings = Settings(
         _env_file=None,
+        DATABASE_URL="sqlite:///:memory:",
         AUTH_RATE_LIMIT_STORAGE_URI="memory://",
     )
 
@@ -22,6 +23,7 @@ def test_rate_limit_storage_configuration_rejects_unavailable_uri(storage_uri):
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
+            DATABASE_URL="sqlite:///:memory:",
             AUTH_RATE_LIMIT_STORAGE_URI=storage_uri,
         )
 

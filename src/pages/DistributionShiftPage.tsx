@@ -1,3 +1,4 @@
+import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useState, useEffect } from 'react';
 import {
   GitCompare,
@@ -8,7 +9,6 @@ import {
   Sliders,
   Layers,
   BarChart2,
-  AlertCircle
 } from 'lucide-react';
 import {
   BarChart,
@@ -17,10 +17,13 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
   ResponsiveContainer
 } from 'recharts';
-import { createDistributionComparison, getDatasets, getDistributionShift } from '../services/api';
+import {
+  createDistributionComparison, getDatasets, getDistributionComparisonHistory,
+  mapDistributionComparisonRecord, type DistributionComparisonRecord,
+} from '../services/api';
+import { formatDateTime, shortIdentifier } from '../components/common/ListPagination';
 import { Dataset } from '../types';
 import { DistributionShift } from '../types';
 import { StatusBadge } from '../components/common/StatusBadge';
@@ -34,6 +37,10 @@ export const DistributionShiftPage: React.FC = () => {
   const [comparisonId, setComparisonId] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isComparing, setIsComparing] = useState(false);
+  const [comparisonHistory, setComparisonHistory] = useState<DistributionComparisonRecord[]>([]);
+  const [historySkip, setHistorySkip] = useState(0);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const historyLimit = 10;
 
   useEffect(() => {
     async function load() {
@@ -43,7 +50,10 @@ export const DistributionShiftPage: React.FC = () => {
         setReferenceId((current) => current || ownedDatasets[0]?.id || '');
         setComparisonId((current) => current || ownedDatasets[1]?.id || ownedDatasets[0]?.id || '');
         try {
-          setShiftData(await getDistributionShift());
+          const history = await getDistributionComparisonHistory({ limit: historyLimit });
+          setComparisonHistory(history);
+          if (history[0]) setShiftData(mapDistributionComparisonRecord(history[0]));
+          else throw new Error('No persisted distribution comparison is available yet.');
         } catch (loadError) {
           setErrorMessage(loadError instanceof Error ? loadError.message : 'No comparison is available yet.');
         }
@@ -53,6 +63,19 @@ export const DistributionShiftPage: React.FC = () => {
     }
     load();
   }, []);
+
+  async function loadHistoryPage(skip: number) {
+    setHistoryLoading(true);
+    try {
+      const history = await getDistributionComparisonHistory({ skip, limit: historyLimit });
+      setComparisonHistory(history);
+      setHistorySkip(skip);
+    } catch (loadError) {
+      setErrorMessage(loadError instanceof Error ? loadError.message : 'Could not load comparison history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -66,7 +89,7 @@ export const DistributionShiftPage: React.FC = () => {
   if (!shiftData) {
     return (
       <div className="space-y-6">
-        <h1 className="text-2xl font-bold font-mono text-slate-900">Distribution Shift & OOD Analysis</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Distribution shift</h1>
         <p className="text-sm text-slate-600">{errorMessage ?? 'Create a comparison between two owned datasets.'}</p>
         <div className="flex flex-wrap gap-3">
           <select aria-label="Reference dataset" value={referenceId} onChange={(event) => setReferenceId(event.target.value)} className="border rounded-lg px-3 py-2 text-sm">
@@ -83,7 +106,10 @@ export const DistributionShiftPage: React.FC = () => {
               setIsComparing(true);
               try {
                 await createDistributionComparison(referenceId, comparisonId);
-                setShiftData(await getDistributionShift());
+                const history = await getDistributionComparisonHistory({ limit: historyLimit });
+                setComparisonHistory(history);
+                setHistorySkip(0);
+                if (history[0]) setShiftData(mapDistributionComparisonRecord(history[0]));
                 setErrorMessage(null);
               } catch (comparisonError) {
                 setErrorMessage(comparisonError instanceof Error ? comparisonError.message : 'Could not compare datasets.');
@@ -91,7 +117,7 @@ export const DistributionShiftPage: React.FC = () => {
                 setIsComparing(false);
               }
             }}
-            className="px-4 py-2 rounded-lg bg-teal-700 text-white text-sm disabled:opacity-50"
+            className="px-4 py-2 rounded-lg bg-blue-700 text-white text-sm disabled:opacity-50 button-primary"
           >
             {isComparing ? 'Comparing...' : 'Compare datasets'}
           </button>
@@ -101,45 +127,25 @@ export const DistributionShiftPage: React.FC = () => {
   }
 
   // Class Balance Comparison Chart Data
-  const classData = shiftData.classBalanceShift.map((c) => ({
-    name: c.className,
-    reference: c.referencePct,
-    current: c.currentPct
-  }));
-
-  // PSI chart contains only persisted numeric PSI values. Categorical
-  // distribution deltas remain in the method-labelled table below.
+  // PSI chart contains persisted numeric PSI values only.
   const featureData = shiftData.featureShifts.filter((f) => f.metricKind === 'PSI').map((f) => ({
     name: f.featureName,
-    psi: f.driftScore,
-    threshold: f.threshold
+    psi: f.driftScore
   }));
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      {/* Disclaimer Banner */}
-      <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
-        <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-        <div className="text-sm text-amber-800">
-          <p className="font-semibold">Simulation Notice:</p>
-          <p className="mt-1">
-            This page displays <strong>simulated distribution shift data</strong> for demonstration purposes.
-            Dataset comparisons are persisted, but PSI calculations, OOD detection, and drift scoring
-            are <strong>not implemented as backend workflows</strong> in this deployment.
-          </p>
-        </div>
-      </div>
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-mono text-teal-700 uppercase tracking-wider font-semibold">
-            Operational Telemetry
+          <span className="text-xs font-mono text-blue-700 uppercase tracking-wider font-semibold">
+            Recorded comparison
           </span>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 font-mono mt-1">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
             Distribution Comparison
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Review persisted per-column distribution comparison metrics. Wasserstein distance and out-of-distribution rates are not calculated.
+            Review persisted per-feature PSI and categorical distribution deltas. Other drift measures are unavailable.
           </p>
         </div>
 
@@ -148,13 +154,12 @@ export const DistributionShiftPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Primary Status Banner */}
-      <div className="p-5 rounded-xl border border-amber-200 bg-amber-50/60 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+      <div className="p-5 rounded-xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
         <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-amber-800 font-mono">
-            Audit Result: {shiftData.shiftLevel}
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+            {shiftData.featureShifts.length.toLocaleString()} features with recorded metrics
           </span>
-          <h2 className="text-xl font-bold font-mono text-slate-900 mt-1">
+          <h2 className="text-xl font-bold text-slate-900 mt-1">
             {shiftData.psiScore == null
               ? 'Numeric PSI: Not available'
               : `Mean numeric-column PSI: ${shiftData.psiScore.toFixed(3)}`}
@@ -165,7 +170,7 @@ export const DistributionShiftPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-4 shrink-0 bg-white p-3.5 rounded-lg border border-amber-200 font-mono text-xs shadow-2xs">
+        <div className="flex items-center gap-4 shrink-0 bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-xs">
           <div>
             <span className="text-slate-500 block text-[10px]">Wasserstein Dist</span>
             <span className="font-bold text-slate-800 tabular-nums">{shiftData.wassersteinDistance == null ? 'Not available' : shiftData.wassersteinDistance.toFixed(3)}</span>
@@ -173,20 +178,22 @@ export const DistributionShiftPage: React.FC = () => {
           <div className="w-px h-8 bg-slate-200" />
           <div>
             <span className="text-slate-500 block text-[10px]">OOD Outlier Rate</span>
-            <span className="font-bold text-amber-700 tabular-nums">{shiftData.oodRate == null ? 'Not available' : `${shiftData.oodRate}%`}</span>
+            <span className="font-bold text-slate-700 tabular-nums">{shiftData.oodRate == null ? 'Not available' : `${shiftData.oodRate}%`}</span>
           </div>
         </div>
       </div>
 
       {/* Mandatory Explanation Box */}
       <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex items-start gap-2.5 text-xs text-slate-600 shadow-xs">
-        <Info className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+        <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
           <strong className="text-slate-800">Interpretation Guidance:</strong>{' '}
           Distribution shift may result from legitimate operational changes, demographic trends, or sensor variations, and does not by itself prove malicious manipulation or model degradation.
         </p>
       </div>
 
+      <WorkspaceViews label="Comparison views" views={[
+{title: "Charts", content: <>
       {/* Comparison Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Chart 1: Feature Shift Scores (PSI) */}
@@ -197,7 +204,7 @@ export const DistributionShiftPage: React.FC = () => {
                 Numeric Feature PSI
               </h3>
               <p className="text-xs text-slate-500">
-                Persisted numeric PSI or categorical distribution delta by column. Thresholds are method-specific.
+                Persisted numeric PSI by column. No threshold classification is configured.
               </p>
             </div>
             <span className="text-xs font-mono text-slate-500">Configured per metric type</span>
@@ -212,7 +219,7 @@ export const DistributionShiftPage: React.FC = () => {
               <BarChart data={featureData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="name" stroke="#64748b" fontSize={11} angle={-20} textAnchor="end" />
-                <YAxis stroke="#64748b" fontSize={11} domain={[0, 0.35]} />
+                <YAxis stroke="#64748b" fontSize={11} domain={[0, 'auto']} />
                 <Tooltip
                   contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', color: '#0f172a', borderRadius: '8px', fontSize: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
                 />
@@ -222,47 +229,14 @@ export const DistributionShiftPage: React.FC = () => {
           </div>}
         </div>
 
-        {/* Chart 2: Class Balance Shift */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-xs">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Target Class Balance
-              </h3>
-              <p className="text-xs text-slate-500">
-                Target-class prevalence is not computed by this comparison workflow.
-              </p>
-            </div>
-            <span className="text-xs font-mono text-slate-500">Not available</span>
-          </div>
-
-          {classData.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-sm text-slate-500">
-              No persisted target-class comparison metrics are available.
-            </div>
-          ) : <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={classData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="name" stroke="#64748b" fontSize={11} />
-                <YAxis stroke="#64748b" fontSize={11} domain={[0, 100]} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', color: '#0f172a', borderRadius: '8px', fontSize: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                  formatter={(val: any) => [`${val}%`]}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Bar name="Reference Distribution" dataKey="reference" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                <Bar name="Current Operational Flow" dataKey="current" fill="#0891b2" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>}
-        </div>
       </div>
 
+</>},
+{title: "Feature measurements", content: <>
       {/* Feature Breakdown Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
         <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider font-mono">
+          <h3 className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
             Persisted Feature Distribution Metrics
           </h3>
           <span className="text-xs text-slate-500 font-mono">{shiftData.featureShifts.length} columns</span>
@@ -274,9 +248,9 @@ export const DistributionShiftPage: React.FC = () => {
               <tr>
                 <th className="px-5 py-3 font-semibold">Feature</th>
                 <th className="px-5 py-3 font-semibold">Persisted Metric</th>
-                <th className="px-5 py-3 font-semibold">Tolerance Limit</th>
-                <th className="px-5 py-3 font-semibold">Diagnosis Status</th>
-                <th className="px-5 py-3 font-semibold text-right">Recommended Action</th>
+                <th className="px-5 py-3 font-semibold">Configured threshold</th>
+                <th className="px-5 py-3 font-semibold">Measurement</th>
+                <th className="px-5 py-3 font-semibold text-right">Interpretation</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -289,17 +263,13 @@ export const DistributionShiftPage: React.FC = () => {
                     {f.metricKind}: {f.driftScore.toFixed(3)}
                   </td>
                   <td className="px-5 py-3 font-mono tabular-nums text-slate-500">
-                    {f.threshold.toFixed(2)}
+                    {f.threshold == null ? 'Not configured' : f.threshold.toFixed(2)}
                   </td>
                   <td className="px-5 py-3 whitespace-nowrap">
                     <StatusBadge status={f.status} size="sm" />
                   </td>
                   <td className="px-5 py-3 text-right text-slate-600 text-[11px]">
-                    {f.status === 'Shift Detected'
-                      ? 'Review this persisted distribution difference'
-                      : f.status === 'Requires Review'
-                      ? 'Monitor in upcoming 500-sample window'
-                      : 'Maintain operational baseline'}
+                    No threshold-based classification is configured for this metric.
                   </td>
                 </tr>
               ))}
@@ -307,6 +277,52 @@ export const DistributionShiftPage: React.FC = () => {
           </table>
         </div>
       </div>
+</>},
+{title: "History", content: <>
+      <section className="intelligence-panel overflow-hidden" aria-label="Persisted distribution comparisons">
+        <div className="border-b border-slate-200 px-4 py-3">
+          <h2 className="text-sm font-semibold text-slate-900">Comparison history</h2>
+          <p className="mt-1 text-xs text-slate-600">Recorded comparisons for datasets owned by this account. Selecting one opens its persisted metrics.</p>
+        </div>
+        {comparisonHistory.length === 0 ? (
+          <p className="p-4 text-sm text-slate-600">No comparisons on this page.</p>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {comparisonHistory.map((item) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  aria-current={shiftData.id === item.id ? 'true' : undefined}
+                  onClick={() => setShiftData(mapDistributionComparisonRecord(item))}
+                  className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-slate-900">
+                      {(datasets.find((dataset) => dataset.id === item.referenceDatasetId)?.name ?? shortIdentifier(item.referenceDatasetId))}
+                      {' → '}
+                      {(datasets.find((dataset) => dataset.id === item.comparisonDatasetId)?.name ?? shortIdentifier(item.comparisonDatasetId))}
+                    </span>
+                    <span className="mt-0.5 block text-xs text-slate-500">
+                      {formatDateTime(item.createdAt)} · {Object.keys(item.metrics).length} recorded features
+                    </span>
+                  </span>
+                  <span className="text-xs font-medium text-slate-600">Open comparison</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3">
+          <span className="text-xs text-slate-500">
+            {historySkip + 1}–{historySkip + comparisonHistory.length} · newest first
+          </span>
+          <div className="flex gap-2">
+            <button type="button" className="button-secondary text-xs" disabled={historySkip === 0 || historyLoading} onClick={() => void loadHistoryPage(Math.max(0, historySkip - historyLimit))}>Previous</button>
+            <button type="button" className="button-secondary text-xs" disabled={comparisonHistory.length < historyLimit || historyLoading} onClick={() => void loadHistoryPage(historySkip + historyLimit)}>{historyLoading ? 'Loading…' : 'Next'}</button>
+          </div>
+        </div>
+      </section>
+</>}]}/>
     </div>
   );
 };

@@ -1,7 +1,7 @@
 import os
 import warnings
 from limits.storage import storage_from_string
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     PROJECT_NAME: str = "DataLeakGuard-CV"
     # Database
-    DATABASE_URL: str = "sqlite:///./test.db"
+    DATABASE_URL: str
     # CORS - Use single canonical origin for local development to avoid cookie/CSRF issues
     BACKEND_CORS_ORIGINS: list = [
         "http://localhost:3000",
@@ -33,6 +33,25 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_STORAGE_URI: str = "memory://"
     # Preview token expiration in seconds (default: 1 hour)
     PREVIEW_TOKEN_TTL_SECONDS: int = 3600
+    # Signing is deliberately disabled unless an operator configures an
+    # external key file/provider. Private key material is never an app setting.
+    PROVENANCE_SIGNING_PROVIDER: str = "disabled"
+    PROVENANCE_SIGNING_KEY_ID: str = ""
+    PROVENANCE_SIGNING_KEY_PATH: str = ""
+    # Public-only trusted key registry, JSON mapping key IDs to base64 raw
+    # Ed25519 public keys. Retain old IDs here during/after key rotation.
+    PROVENANCE_TRUSTED_PUBLIC_KEYS: str = "{}"
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_database_url(cls, values):
+        database_url = values.get("DATABASE_URL") if isinstance(values, dict) else None
+        if not isinstance(database_url, str) or not database_url.strip():
+            raise ValueError(
+                "DATABASE_URL must be explicitly configured before starting "
+                "the application (for example, in backend/.env or the process environment)."
+            )
+        return values
 
     @field_validator("AUTH_RATE_LIMIT_STORAGE_URI")
     @classmethod

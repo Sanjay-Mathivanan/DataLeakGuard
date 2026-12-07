@@ -1,5 +1,11 @@
 # Backend Audit - STEP 5 Complete Audit Report
 
+## Phase 3 continuation — December 7, 2026
+
+`GET /distribution-comparisons` supports bounded `skip`/`limit` pagination with deterministic ordering and preserves its existing array contract. Disposable API tests cover empty and populated history, supported numeric/categorical metrics, nullable legacy missing-delta, pagination, invalid arguments and owner scoping. The earlier HTTP 500 could not be reproduced using current disposable records; root cause remains unconfirmed and is not marked fixed.
+
+Concurrent provenance replay coverage uses two actual API requests with a fixture-owned SQLite DB; one request succeeds, one receives HTTP 409, and one record persists. This is not a production-database concurrency certification. Final backend suite: 468 passed, 25 skipped; four focused follow-up regressions passed. No database migration was added. The protected project DB was not accessed; historical preservation remains uncertified.
+
 **Date**: 2026-11-28  
 **Baseline Tests**: 327 passed, 1 skipped  
 **Scope**: Complete backend audit across 13 major sections
@@ -449,3 +455,24 @@ schema/migration change was made. The temporary actual-file test was removed
 after the run because its source upload is local and non-portable. No browser
 or E2E testing was run. The 98%-agreement/20-row near-copy threshold remains
 a heuristic, not proof of causality or prediction-time availability.
+## Phase 2 split-constraint continuation — 2026-12-05
+
+Confirmed split repairs on the same dataset ID persist only verified group-aware/chronological constraints in the existing dataset profile JSON, scoped by the unchanged uploaded-source SHA-256. Subsequent repair previews jointly recompute partitions; incompatible entity time ranges and cutoffs fail explicitly with HTTP 409 rather than weakening a constraint. Sequential disposable API regressions passed in both operation orders; an infeasible cutoff returned 409. No schema migration was added.
+
+The service still treats each remediation output as a separate generated artifact from the immutable original upload. Feeding a prior artifact directly into a later operation and inheriting lineage into a re-uploaded child dataset are not supported. Do not describe this as artifact-to-artifact chaining.
+
+Validation: `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` was required before imports; pytest fixtures route storage and per-test databases to temporary paths. Three targeted sequential API tests passed. The protected project database was not accessed during this continuation; historical preservation is uncertified.
+
+## Phase 2 artifact lineage continuation — 2026-12-05
+
+The immediately preceding limitation is superseded for explicit same-dataset artifact continuation. `RemediationPreviewRequest.source_operation_id` is optional; when present, preview resolves a completed output through the owner-scoped `RepairRecord` and trusted processed-storage directory, verifies its persisted output SHA-256 and successful verification, and loads those actual artifact bytes. Execution re-resolves the same stored source operation and checks the source hash against preview. Client filesystem paths are never accepted. Omitted source retains the immutable-upload behavior.
+
+`RepairRecord.operation_metadata.artifact_lineage` stores parent operation ID/hash, output hash and hash-bound active group/chronological constraints without a schema change. Only verified compatible constraints transfer; resulting outputs are checked by existing post-remediation validation. Old outputs without this metadata can be explicit input sources but transfer no constraints. Upload hash matching and cross-dataset lineage association are not implemented. Infeasible joint constraints return HTTP 409 without silent row dropping or constraint weakening.
+
+Focused disposable artifact-source API tests: **4 passed, 20 deselected**, covering actual output-to-input group→chronological execution, content/hash/row preservation, explicit infeasibility, cross-dataset rejection and altered artifact rejection. The chronological→group fixture intentionally includes an entity crossing the chronological cutoff and confirms rejection rather than a false success. No schema migration/dependency changes. Tests used explicit in-memory SQLite bootstrap and fixture-created temporary database/storage. Protected `backend/test.db` was not accessed during this continuation; historical preservation remains uncertified due the prior documented accidental read. See `update.d/2026-12-05-phase-2-data-intelligence-workspace.md`.
+
+Final focused service validation ran the complete remediation-plan test file: **24 passed**. This supersedes the earlier selected-run count above.
+
+### Phase 2 final closure — 2026-12-05
+
+Added disposable regression coverage for duplicate-removal output continuing through group-aware then chronological repair. The test submits duplicates in the upload itself, verifies the removed row stays absent in later artifact contents, validates both active constraints and source/output digests, and confirms the original and intermediate files remain unchanged. A separate case verifies HTTP 409 when a selected artifact changes after preview but before execute. Three focused remediation API tests passed in the configured disposable environment; no production backend code changed in this closure. Quarantine output remains a separate artifact and its continuation through another repair was not specifically tested. Protected `backend/test.db` was not accessed; historical preservation remains uncertified, with the prior accidental read disclosure maintained in the Phase 2 dated update.

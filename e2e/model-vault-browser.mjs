@@ -29,17 +29,20 @@ try {
   await page.goto('/model-integrity');
   for (const suffix of ['onnx', 'pth', 'pt', 'torchscript']) {
     const name = `Vault QA ${suffix}`;
-    await page.getByRole('button', { name: 'Upload Model Artifact' }).click();
+    await page.getByRole('button', { name: 'Register model' }).click();
     await page.locator('input[type=file]').setInputFiles(path.join(root, `fixture.${suffix}`));
     await page.getByPlaceholder('Artifact name').fill(name);
     await page.getByRole('button', { name: 'Register Artifact' }).click();
-    const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) });
-    await expect(row).toContainText('Not checked');
-    await row.getByRole('button', { name: 'Verify', exact: true }).click();
-    await expect(row).toContainText('PARTIAL');
+    const row = page.getByRole('button', {name: new RegExp(name)});
+    await expect(row).toContainText('NOT CHECKED');
+    await row.click();
+    await page.getByRole('button', {name: 'Verify file', exact: true}).click();
+    await expect(row).toContainText('PASS');
     await page.reload();
     await row.click();
-    await expect(page.getByText('PASS · Overall: PARTIAL', { exact: false })).toBeVisible();
+    await page.getByRole('button', {name: 'File check history', exact: true}).click();
+    await expect(page.getByText('PASS / Overall: PARTIAL', { exact: false })).toBeVisible();
+    await page.getByRole('button', {name: 'Behavior & drift', exact: true}).click();
     const panel = page.getByRole('region', { name: 'Model behavioral verification' });
     const pytorch = suffix === 'pt' || suffix === 'pth';
     const tensor = values => ({ dtype: 'float32', shape: [values.length, 1], values });
@@ -51,9 +54,10 @@ try {
       const actual = await response;
       expect(actual.ok()).toBeTruthy();
       const body = await actual.json();
-      await expect(panel.getByTestId('behavior-result')).toContainText(body.id);
+      await expect(panel.getByTestId('behavior-result')).toContainText(body.status);
       return body;
     };
+    await panel.getByText('1. Run a prediction in isolation', {exact:true}).click();
     await panel.getByLabel('Inference request JSON').fill(JSON.stringify(request));
     const inference = await run('Execute inference', '/inference');
     expect(inference.data.inference).toBe('PASS');
@@ -63,6 +67,7 @@ try {
       vectors: [{ ...vectors[0], expected }],
       tolerance: { absolute: 1e-6, relative: 1e-6 },
       drift_thresholds: [{ metric: 'max_absolute', threshold: .01, direction: 'gt' }] };
+    await panel.getByText('2. Approve golden tests and a reference fingerprint', {exact:true}).click();
     await panel.getByLabel('Golden-vector set JSON').fill(JSON.stringify(golden));
     const approve = async () => {
       await panel.getByLabel('Approval reason').fill('Explicit approval of deterministic QA probes');
@@ -84,11 +89,13 @@ try {
     expect(drift.data.drift.status).toBe('NO_DRIFT_DETECTED');
     await page.reload();
     await row.click();
+    await page.getByRole('button', {name: 'Behavior & drift', exact: true}).click();
     await expect(panel.getByTestId('behavior-summary')).toContainText('Overall: VERIFIED');
     await expect(panel.getByTestId('behavior-history')).toContainText('model_drift');
     await expect(panel.getByLabel('Approved fingerprint baseline')).toHaveValue(baseline.id);
     console.log(`PASS ${suffix}: real upload/hash/inference/approved baseline/golden verification/drift and reload`);
     if (suffix === 'pth') {
+      await panel.getByText('1. Run a prediction in isolation', {exact:true}).click();
       await panel.getByLabel('Inference request JSON').fill(JSON.stringify({
         ...request, vectors: [{ id: 'wrong-shape', inputs: { input: { dtype: 'float32', shape: [1, 2], values: [1, 2] } } }]
       }));
@@ -98,7 +105,7 @@ try {
       console.log('PASS incompatible input: persisted execution ERROR, not a passing comparison');
     }
   }
-  await page.getByRole('button', { name: 'Upload Model Artifact' }).click();
+  await page.getByRole('button', { name: 'Register model' }).click();
   await page.locator('input[type=file]').setInputFiles({name:'bad.xyz', mimeType:'application/octet-stream',buffer:Buffer.from([0])});
   await page.getByPlaceholder('Artifact name').fill('invalid');
   await page.getByRole('button', { name: 'Register Artifact' }).click();

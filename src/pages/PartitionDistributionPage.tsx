@@ -1,5 +1,6 @@
+import { SplitDistribution } from '../components/common/IntelligenceCharts';
 import React, { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Bar,
   BarChart,
@@ -19,6 +20,7 @@ import {
   PartitionDistributionResult,
 } from '../services/api';
 import { CardSkeleton } from '../components/common/LoadingSkeleton';
+import { formatDateTime } from '../components/common/ListPagination';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -232,10 +234,10 @@ export const PartitionDistributionPage: React.FC = () => {
   return (
     <main className="mx-auto max-w-7xl space-y-6">
       <header>
-        <span className="text-xs font-mono font-semibold uppercase tracking-wider text-teal-700">
+        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-ink)]">
           Within-dataset comparison
         </span>
-        <h1 className="mt-1 text-2xl font-bold text-slate-900">Partition Distribution Analysis</h1>
+        <h1 className="mt-1 text-2xl font-bold text-slate-900">Partition comparison</h1>
         <p className="mt-1 max-w-3xl text-sm text-slate-600">
           Compare explicitly selected labels from the dataset&apos;s persisted split configuration.
           Distribution shift is descriptive and does not by itself indicate leakage.
@@ -289,17 +291,19 @@ export const PartitionDistributionPage: React.FC = () => {
               || !comparisonPartition.trim() || referencePartition.trim() === comparisonPartition.trim()
               || running || loadingDataset}
             onClick={() => void runAnalysis()}
-            className="w-full rounded-md bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="w-full rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50 button-primary"
           >
             {running ? 'Analyzing…' : 'Run comparison'}
           </button>
         </div>
-        {dataset && (
-          <p className="text-xs text-slate-600 md:col-span-4">
+      {dataset && <div className="space-y-2 md:col-span-4">
+          <Link className="text-xs text-[var(--accent-ink)] underline" to={`/datasets/${dataset.id}`}>Open dataset workspace</Link>
+          <p className="text-xs text-slate-600">
             Configured split column: <strong>{configuredSplit || 'Not configured'}</strong>
             {partitionLabels.length > 0 && ` · Observed labels: ${partitionLabels.join(', ')}`}
           </p>
-        )}
+          {partitionLabels.length > 0 && <SplitDistribution counts={partitionCounts} column={configuredSplit} scope="Observed partition rows" />}
+        </div>}
       </section>
 
       {errorMessage && (
@@ -334,9 +338,9 @@ export const PartitionDistributionPage: React.FC = () => {
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
               ['Result', statusLabel(summary.status)],
-              ['Features compared', String(summary.feature_count ?? 0)],
-              ['Potential shifts', String(summary.potential_shift_count ?? 0)],
-              ['Statistical differences', String(summary.significant_difference_count ?? 0)],
+              ['Features compared', String(summary.feature_count ?? 'Not reported')],
+              ['Potential shifts', String(summary.potential_shift_count ?? 'Not reported')],
+              ['Statistical differences', String(summary.significant_difference_count ?? 'Not reported')],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border border-slate-200 bg-white p-4">
                 <span className="text-xs text-slate-500">{label}</span>
@@ -378,8 +382,8 @@ export const PartitionDistributionPage: React.FC = () => {
                     <YAxis unit="%" />
                     <Tooltip />
                     <Legend />
-                    <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="#64748b" />
-                    <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="#0f766e" />
+                    <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="var(--chart-series-three)" />
+                    <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="var(--chart-series-one)" />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -427,8 +431,8 @@ export const PartitionDistributionPage: React.FC = () => {
                       <YAxis />
                       <Tooltip />
                       <Legend />
-                      <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="#64748b" />
-                      <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="#0f766e" />
+                      <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="var(--chart-series-three)" />
+                      <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="var(--chart-series-one)" />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -461,8 +465,8 @@ export const PartitionDistributionPage: React.FC = () => {
                       <YAxis unit="%" />
                       <Tooltip />
                       <Legend />
-                      <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="#64748b" />
-                      <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="#0f766e" />
+                      <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="var(--chart-series-three)" />
+                      <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="var(--chart-series-one)" />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -470,8 +474,8 @@ export const PartitionDistributionPage: React.FC = () => {
             </div>
           </section>
 
-          <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
-            <h2 className="text-sm font-semibold text-slate-900">Per-feature metrics</h2>
+          <details className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+            <summary>Per-feature measurements</summary>
             <p className="text-xs text-slate-600">
               Target: {typeof asRecord(result.target).column === 'string'
                 ? String(asRecord(result.target).column)
@@ -512,10 +516,13 @@ export const PartitionDistributionPage: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          </section>
-          <p className="text-[11px] text-slate-500">
-            Persisted analysis ID {analysis.id} · Source SHA-256 {String(result.source_file_sha256 ?? 'unavailable')}
-          </p>
+          </details>
+          <details className="text-xs text-slate-600">
+            <summary className="cursor-pointer">Persisted comparison evidence</summary>
+            <p className="mt-2">Recorded {formatDateTime(analysis.createdAt)} · Comparison ID {analysis.id}</p>
+            <p>Source SHA-256: {String(result.source_file_sha256 ?? 'Unavailable')}</p>
+            <p className="mt-1">The current API returns the latest stored comparison for this dataset; it does not expose a paginated comparison-history list.</p>
+          </details>
         </>
       )}
     </main>

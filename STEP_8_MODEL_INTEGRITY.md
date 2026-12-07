@@ -1,5 +1,30 @@
 # Step 8: model integrity — December 2, 2026
 
+**December 3, 2026:** Feature-page UI follow-up: the existing model workflow groups inference, approved golden tests and fingerprint creation, and behavior/drift checks. The Provenance page reads the existing verification history route and shows individual check outcomes; neither workflow changes the execution or signing implementation.
+
+### Phase 3 replay regression — December 7, 2026
+
+A focused concurrent replay regression submitted the same valid nonce challenge through two actual API requests using the fixture-owned SQLite persistence path. Exactly one signed inference was accepted and one replay returned HTTP 409; one provenance record and a consumed challenge remained. Expiry, request binding, sequential replay, ownership and historical-key verification have separate existing coverage. This validates only the exercised SQLite configuration; production database concurrency, KMS/HSM integration, key rotation operations and operational stress remain unverified. No signing defaults or key handling were changed.
+
+## Database configuration safety follow-up — December 3, 2026
+
+Application settings now require an explicit `DATABASE_URL`; the former
+implicit `sqlite:///./test.db` default has been removed. Backend tests still
+require `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` before importing the app,
+and their API fixtures bind both session-factory names to per-test temporary
+databases. The browser harness sets its temporary database URL before importing
+application modules and owns a temporary vault.
+
+The earlier note below attributed the historical DB exposure to test import
+order. Subsequent read-only inspection did not establish that attribution:
+the current test bootstrap configures the in-memory URL before importing
+`app.db.session`. The historical writer remains unknown. This change prevents
+the identified missing-configuration fallback risk going forward, but does not
+prove that the pre-existing tracked database was preserved. Narrow
+configuration/isolation checks passed **15 tests**; the missing-URL bootstrap
+failed closed as expected. The full backend and browser suites were not run
+for this configuration change.
+
 **Historical status before Docker continuation:** blocked/partially complete. That earlier snapshot correctly stated that registration/hash verification did not execute uploaded models; it is superseded by the dated Docker implementation addendum and current verification below. Model behavioral checks still do not prove model safety or accuracy.
 
 **Historical environment finding:** at that earlier point no Docker/Podman runtime or installed WSL distribution was available, so uploaded artifacts were not run. Docker has since been installed and verified through Ubuntu WSL2; the current worker, endpoint and browser evidence are recorded in the addendum.
@@ -133,7 +158,7 @@ The upload UI exposes actual inference, explicit vector-set and baseline approva
 
 On 2026-12-02, the final complete backend suite passed **454**, failed **0**, skipped **1** (symlink creation unavailable); it included the registered upload tests for ONNX, PyTorch `.pt/.pth`, TorchScript, unsafe pickle rejection, ownership/CSRF, failure and transaction paths, and actual Docker restrictions. Frontend suite: **113 passed**; TypeScript/lint and production Vite build passed. Chromium against the production bundle and a disposable API/SQLite/vault completed **6 scenarios, 0 failed, 0 skipped**: four actual formats through inference → approved vector set → approved baseline → behavioral verification → drift → reload/history; incompatible tensor error; unsupported upload rejection. These are current verified results, distinct from historical counts above.
 
-**Data-integrity audit alert:** A read-only audit on 2026-12-02 found `backend/test.db` already modified in the worktree. Its prior/original hash is unavailable, so historical preservation cannot be certified and the exact process that changed it cannot be proven. The diagnosed exposure was that the application default is relative `sqlite:///./test.db`, while pytest previously imported the global DB engine before applying its per-test session override; an un-overridden database call could therefore resolve to `backend/test.db`. Test bootstrap now fails closed without explicit `DLCV_TEST_DATABASE_URL=sqlite:///:memory:`, and the browser harness binds its database and model vault inside an owned temporary directory. The current DB was inspected read-only (`integrity_check=ok`) and was not restored, migrated, or reset.
+**Historical data-integrity audit alert:** A read-only audit on 2026-12-02 found `backend/test.db` already modified in the worktree. Its prior/original hash is unavailable, so historical preservation cannot be certified and the exact process that changed it cannot be proven. An earlier report attributed possible exposure to test import order, but that was not confirmed by subsequent source inspection. Current tests configure the in-memory bootstrap URL before importing `app.db.session`; normal application startup now also requires an explicit `DATABASE_URL`. Test bootstrap still fails closed without explicit `DLCV_TEST_DATABASE_URL=sqlite:///:memory:`, and the browser harness binds its database and model vault inside an owned temporary directory. These protections do not identify the historical writer or certify the existing database's prior contents.
 
 Reproduce the isolated integration/browser path on the configured host from `backend`:
 
@@ -150,3 +175,17 @@ From project root, use `rtk proxy npm test`, `rtk proxy npm run lint`, `rtk prox
 ### Remaining limits
 
 The test result verifies this Windows/WSL2 Docker Desktop development host and image, not every deployment. Production requires Linux Docker with the tested cgroup-v2/seccomp controls and a pinned, reviewed image; unsafe fallback is not available. Containerization does not promise protection against kernel/runtime vulnerabilities. Worker concurrency is capped at two per backend process, not globally across replicas. History stores submitted inputs and outputs without retention quotas. Only the stated input/runtime contracts are supported; inference does not assess model accuracy, fairness or general safety. Full regression and security status must be read from the final run report; prior historical counts above are not substituted for it.
+
+## Inference Provenance implementation addendum — 2026-12-03
+
+The metadata-only `POST /provenance` API remains backward compatible. New owner-authenticated routes are `POST /provenance/challenges`, `POST /provenance/infer`, `POST /provenance/{id}/verify`, and `GET /provenance/{id}/checks`. The new path validates owned dataset/model IDs and `VectorInput` tensors, then calls the existing `model_behavior_service.infer`; uploaded models still execute only through the Docker worker. A selected dataset is contextual metadata (`used_as_model_input: false`), not a source of tensors.
+
+Canonical evidence uses sorted compact UTF-8 JSON (`dlcv-canonical-json-v1`, non-finite JSON rejected). SHA-256 covers validated named tensor inputs, normalized actual outputs, configuration, artifact bytes, and the canonical signed payload. Ed25519 signs a versioned payload containing model/version/format, inference audit-run ID, owner/dataset IDs, hashes, configuration, timestamps, signature algorithm/key ID, and a server-generated nonce. Challenges are `secrets.token_urlsafe(32)`, expire after five minutes, bind owner/artifact/request, and are atomically consumed using an `AuditEvent` state update plus the existing unique `deduplication_key`; reuse fails. No migration or database model change was introduced. Verification appends independent owner-scoped audit history and reports execution, artifact, signature, and replay checks separately. Legacy records remain `LEGACY_METADATA_ONLY`.
+
+Signing is disabled by default. `local_file` explicitly loads an external PEM Ed25519 key by configured path and key ID; historical public keys may be configured through the public-only JSON registry. Private keys are not stored in source, database, or API responses. A production KMS/secret-manager provider is not implemented; production deployments must not enable the local file provider and must supply a reviewed managed provider before claiming production signing.
+
+Focused verification on 2026-12-03: provenance backend/API suite **14 passed**, including real Docker inference for ONNX, PyTorch `linear-f32-v1`, and TorchScript; database isolation plus provenance without Docker **21 passed, 3 skipped**; frontend suite **115 passed**; TypeScript check and production build passed. The existing Model Integrity/Docker regression selection had **43 passed and 2 test-fixture failures**; the five tamper cases were corrected and rerun (**5 passed**). The full backend suite and browser workflow were not run for this provenance change.
+
+**Database integrity limitation:** the user database `backend/test.db` changed during test activity. No initial hash for this task was recorded, so preservation relative to task start cannot be certified. A later observed hash changed across test runs despite the disposable-database configuration; the exact writer/cause is unresolved. The DB was not restored, reset, migrated, or intentionally edited. The most recent read-only integrity check returned `ok`; the current SHA-256 is recorded in the task report. Further backend tests must stop until this isolation anomaly is understood. Test bootstrap was additionally hardened to require in-memory SQLite and to route both database session factories to each test's private temporary DB, but the observed file change means isolation is not yet demonstrated end-to-end.
+
+No browser E2E was run. Production KMS integration, production key ACL/rotation operations, concurrent replay stress under a production DB, and a complete project regression remain unverified.

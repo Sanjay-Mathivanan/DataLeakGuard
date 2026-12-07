@@ -1,5 +1,7 @@
+import { CountStack } from '../common/IntelligenceCharts';
 import React, { useMemo, useState } from 'react';
 import { Dataset } from '../../types';
+import { formatDateTime } from '../common/ListPagination';
 import {
   classifyProfileColumn,
   filterAndSortFeatureColumns,
@@ -75,31 +77,17 @@ export const FeatureProfiles: React.FC<{ dataset: Dataset }> = ({ dataset }) => 
   return (
     <div className="space-y-4">
       <section aria-label="Feature profile summary">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-8">
-          {[
-            ['Columns', summary.totalColumns],
-            ['Numeric', summary.numericColumns],
-            ['Categorical', summary.categoricalColumns],
-            ['Date/time', summary.datetimeColumns],
-            ['Missing values', summary.totalMissing],
-            ['Columns with missing', summary.columnsWithMissing],
-            ['Duplicate rows', dataset.profile?.duplicateRowCount],
-            ['Completeness', typeof dataset.profile?.dataQuality?.completenessPercentage === 'number'
-              ? `${dataset.profile.dataQuality.completenessPercentage.toFixed(1)}%`
-              : null],
-          ].map(([label, value]) => (
-            <div key={String(label)} className="rounded-lg border border-slate-200 bg-white p-3">
-              <span className="block text-[10px] text-slate-500">{label}</span>
-              <strong className="mt-1 block font-mono text-lg tabular-nums text-slate-900">
-                {typeof value === 'number' ? value.toLocaleString() : typeof value === 'string' ? value : 'Unavailable'}
-              </strong>
-            </div>
-          ))}
-        </div>
+        <dl className="intelligence-metrics">{([
+          ['Columns', summary.totalColumns], ['Missing values', summary.totalMissing], ['Duplicate rows', dataset.profile?.duplicateRowCount],
+        ] as const).filter(([,value]) => value != null).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value?.toLocaleString()}</dd></div>)}</dl>
+        <div className="mt-4"><CountStack title="Stored column types" rows={[
+          {label:'Numeric',count:summary.numericColumns}, {label:'Categorical',count:summary.categoricalColumns}, {label:'Date/time',count:summary.datetimeColumns},
+          {label:'Other',count: Math.max(0,summary.totalColumns-summary.numericColumns-summary.categoricalColumns-summary.datetimeColumns)},
+        ]} /></div>
         <p className="mt-2 text-[10px] text-slate-500">
           File size: {formatBytes(dataset.profile?.fileSizeBytes)} · Approx. in-memory size:{' '}
           {formatBytes(dataset.profile?.memoryUsageBytes)}
-          {dataset.profile?.profiledAt ? ` · Profiled ${new Date(dataset.profile.profiledAt).toLocaleString()}` : ''}
+          {dataset.profile?.profiledAt ? ` · Profiled ${formatDateTime(dataset.profile.profiledAt)}` : ''}
         </p>
         {summary.totalMissing === null && (
           <p className="mt-2 text-[10px] text-slate-500">
@@ -207,13 +195,18 @@ export const FeatureProfiles: React.FC<{ dataset: Dataset }> = ({ dataset }) => 
                   <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
                     {typeof column.missingCount === 'number' ? column.missingCount.toLocaleString() : 'Unavailable'}
                   </td>
-                  <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
-                    {missingPercent === null ? 'Unavailable' : `${missingPercent.toFixed(1)}%`}
+                  <td className="px-3 py-3 tabular-nums text-slate-700">
+                    {missingPercent === null || !Number.isFinite(missingPercent) ? 'Unavailable' : <div className="missingness-value">
+                      <span>{missingPercent.toFixed(1)}%</span>
+                      <span className="missingness-track" role="img" aria-label={`${missingPercent.toFixed(1)} percent missing in ${column.name}`}>
+                        <span style={{ width: `${Math.max(0, Math.min(100, missingPercent))}%` }} />
+                      </span>
+                    </div>}
                   </td>
                   <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
                     {typeof column.uniqueCount === 'number' ? column.uniqueCount.toLocaleString() : 'Unavailable'}
                   </td>
-                  <td className="max-w-xl px-3 py-3 text-slate-600">
+                  <td className="max-w-xl px-3 py-3 text-slate-600"><details><summary>Inspect {column.name}</summary><div className="mt-2">
                     {column.statistics?.kind === 'numeric' ? (
                       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
                         {([
@@ -288,7 +281,7 @@ export const FeatureProfiles: React.FC<{ dataset: Dataset }> = ({ dataset }) => 
                     ) : (
                       <span className="text-[10px] text-slate-500">No additional statistics are available.</span>
                     )}
-                  </td>
+                  </div></details></td>
                 </tr>
               );
             })}

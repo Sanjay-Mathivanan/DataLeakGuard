@@ -1,4 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { CountStack, findingStatusRows } from '../components/common/IntelligenceCharts';
+import { formatDateTime } from '../components/common/ListPagination';
+import { DatasetWorkflowNav } from '../components/dataset/DatasetWorkflowNav';
+import { WorkspaceViews } from '../components/common/WorkspaceViews';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -281,6 +285,7 @@ export function DetectorSection({
   const [severity, setSeverity] = useState('');
   const [status, setStatus] = useState('open');
   const [page, setPage] = useState<DatasetFindingPage | null>(null);
+  const initialGroupLoaded = useRef(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
@@ -343,6 +348,13 @@ export function DetectorSection({
     && currentSelectableIds.every((id) => selected.findingIds.includes(id));
   const selectedCount = selected.allEligible ? 'All open candidates' : `${selected.findingIds.length} selected`;
 
+  useEffect(() => {
+    if (page && !initialGroupLoaded.current) {
+      if ((page.detectorSummary?.open ?? page.matchingSummary.open) === 0) setExpanded(false);
+      initialGroupLoaded.current = true;
+    }
+  }, [page]);
+
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-4">
@@ -352,21 +364,17 @@ export function DetectorSection({
           aria-expanded={expanded}
           className="flex min-w-0 items-center gap-3 text-left"
         >
-          {expanded ? <ChevronDown className="h-4 w-4 text-teal-700" /> : <ChevronRight className="h-4 w-4 text-slate-400" />}
+          {expanded ? <ChevronDown className="h-4 w-4 text-blue-700" /> : <ChevronRight className="h-4 w-4 text-slate-400" />}
           <span className="min-w-0">
             <span className="block text-sm font-semibold text-slate-900">{detector.title}</span>
-            <span className="mt-0.5 block text-xs text-slate-500">{detector.description}</span>
-            <span className="mt-1 block text-[10px] text-slate-500">
-              Supported actions: {detector.actions.filter((option) => option.value !== 'review_only').map((option) => option.label).join(' · ')}
-            </span>
-            <span className="mt-1 block text-[10px] text-slate-500">
-              Consolidated operation: {latestOperationStatus ?? 'No persisted plan for this detector'}
-            </span>
-            <span className="mt-1 block text-[10px] text-slate-500">
-              Eligibility is determined by the server from each finding’s current evidence during preview.
-            </span>
           </span>
         </button>
+        <details className="min-w-0 flex-1 text-xs text-slate-600">
+          <summary>Repair details</summary>
+          <p className="mt-1">{detector.description}</p>
+          <p className="mt-1">Available actions: {detector.actions.filter((option) => option.value !== 'review_only').map((option) => option.label).join(' · ')}</p>
+          <p className="mt-1">Latest operation: {latestOperationStatus ?? 'None recorded'}. Eligibility is confirmed by the server during preview.</p>
+        </details>
         <div className="flex flex-wrap gap-2 text-[11px]">
           <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
             {page?.detectorSummary?.total ?? page?.matchingSummary.total ?? '—'} total
@@ -455,7 +463,7 @@ export function DetectorSection({
                 type="button"
                 onClick={() => onSetSelection(detector.type, { findingIds: [], allEligible: true })}
                 className={`rounded-md border px-3 py-1.5 text-xs font-semibold ${
-                  selected.allEligible ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-300 bg-white text-slate-700'
+                  selected.allEligible ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-300 bg-white text-slate-700'
                 }`}
               >
                 {selected.allEligible ? 'All open candidates selected' : 'Select all open across pages'}
@@ -521,7 +529,7 @@ export function DetectorSection({
                       </div>
                       <p className="mt-1 text-xs text-slate-700">{finding.description}</p>
                       <details className="mt-2">
-                        <summary className="cursor-pointer text-[11px] font-semibold text-teal-800">Inspect evidence</summary>
+                        <summary className="cursor-pointer text-[11px] font-semibold text-blue-800">Inspect evidence</summary>
                         <div className="mt-3 rounded-lg bg-slate-50 p-3">
                           <FindingEvidencePanel finding={finding} />
                         </div>
@@ -643,7 +651,7 @@ export function DetectorActionConfiguration({
   );
 
   return (
-    <div className={`rounded-lg border p-3 ${canPreview ? 'border-teal-200 bg-teal-50/40' : 'border-slate-200 bg-slate-50'}`}>
+    <div className={`rounded-lg border p-3 ${canPreview ? 'border-blue-200 bg-blue-50/40' : 'border-slate-200 bg-slate-50'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold text-slate-900">Selected-finding action</h3>
@@ -707,7 +715,7 @@ export function DetectorActionConfiguration({
               ...current,
               entityColumns: [...(current.entityColumns ?? []), ''],
             }))}
-            className="rounded border border-teal-300 bg-white px-3 py-2 text-xs font-semibold text-teal-800 disabled:opacity-50">
+            className="rounded border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-800 disabled:opacity-50">
             Add composite-key column
           </button>
           {roleSelector('split', config.splitColumn, (value) => setConfig((current) => ({ ...current, splitColumn: value })))}
@@ -834,6 +842,10 @@ export const RemediationCenterPage: React.FC = () => {
   const [actionConfigurations, setActionConfigurations] =
     useState<DetectorActionConfigurations>({});
   const [history, setHistory] = useState<RemediationPlanRecord[]>([]);
+  const [sourceArtifacts, setSourceArtifacts] = useState<RemediationPlanRecord[]>([]);
+  const [sourceArtifactsTotal, setSourceArtifactsTotal] = useState(0);
+  const [loadingSourceArtifacts, setLoadingSourceArtifacts] = useState(false);
+  const [repairSourceOperationId, setRepairSourceOperationId] = useState('');
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historySkip, setHistorySkip] = useState(0);
   const [auditPage, setAuditPage] = useState<DatasetHistoryPage | null>(null);
@@ -845,10 +857,11 @@ export const RemediationCenterPage: React.FC = () => {
   const [confirmed, setConfirmed] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [repairView, setRepairView] = useState(0);
 
   const loadPageData = useCallback(async () => {
     if (!id) {
-      setLoadError('A dataset identifier is required to open the Remediation Center.');
+      setLoadError('A dataset identifier is required to open the Repair.');
       setLoading(false);
       return;
     }
@@ -868,9 +881,11 @@ export const RemediationCenterPage: React.FC = () => {
       setHistory(planResult.items);
       setHistoryTotal(planResult.total);
       setHistorySkip(planResult.skip);
+      setSourceArtifacts((current) => current.length ? current : planResult.items);
+      setSourceArtifactsTotal(planResult.total);
       setAuditPage(historyResult);
     } catch (reason: unknown) {
-      setLoadError(reason instanceof Error ? reason.message : 'The Remediation Center could not be loaded.');
+      setLoadError(reason instanceof Error ? reason.message : 'The Repair could not be loaded.');
     } finally {
       setLoading(false);
     }
@@ -891,6 +906,31 @@ export const RemediationCenterPage: React.FC = () => {
   useEffect(() => {
     void loadPageData();
   }, [loadPageData]);
+
+  useEffect(() => {
+    setRepairSourceOperationId('');
+    setPlan(null);
+    setConfirmed(false);
+    setSourceArtifacts([]);
+    setSourceArtifactsTotal(0);
+  }, [id]);
+
+  const loadMoreSourceArtifacts = useCallback(async () => {
+    if (!id || loadingSourceArtifacts || sourceArtifacts.length >= sourceArtifactsTotal) return;
+    setLoadingSourceArtifacts(true);
+    try {
+      const result = await getRemediationPlans(id, { skip: sourceArtifacts.length, limit: 10 });
+      setSourceArtifacts((current) => {
+        const known = new Set(current.map((item) => item.id));
+        return [...current, ...result.items.filter((item) => !known.has(item.id))];
+      });
+      setSourceArtifactsTotal(result.total);
+    } catch (reason: unknown) {
+      setActionError(reason instanceof Error ? reason.message : 'Older repair artifacts could not be loaded.');
+    } finally {
+      setLoadingSourceArtifacts(false);
+    }
+  }, [id, loadingSourceArtifacts, sourceArtifacts.length, sourceArtifactsTotal]);
 
   const cacheFindings = useCallback((items: PersistedFinding[]) => {
     setFindingCache((current) => {
@@ -994,7 +1034,11 @@ export const RemediationCenterPage: React.FC = () => {
     try {
       const actions = buildActions();
       if (!actions.length) throw new Error('Select findings in at least one detector section before previewing.');
-      const result = await previewRemediationPlan(id, actions);
+      const result = await previewRemediationPlan(
+        id,
+        actions,
+        repairSourceOperationId || undefined
+      );
       setPlan(result);
     } catch (reason: unknown) {
       setActionError(reason instanceof Error ? reason.message : 'Remediation preview failed.');
@@ -1008,7 +1052,7 @@ export const RemediationCenterPage: React.FC = () => {
     setBusy(true);
     setActionError(null);
     try {
-      const cancelled = await cancelRemediationPlan(id, plan.id, 'Cancelled by the user from the Remediation Center.');
+      const cancelled = await cancelRemediationPlan(id, plan.id, 'Cancelled by the user from the Repair.');
       setPlan(cancelled);
       setConfirmed(false);
       const refreshed = await getRemediationPlans(id, { skip: 0, limit: 10 });
@@ -1071,7 +1115,7 @@ export const RemediationCenterPage: React.FC = () => {
   }
   if (loadError || !dataset || !id) {
     return <div className="space-y-3">
-      <h1 className="text-2xl font-bold text-slate-900">Remediation Center</h1>
+      <h1 className="text-2xl font-bold text-slate-900">Repair</h1>
       <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{loadError ?? 'Dataset is unavailable.'}</div>
       <button type="button" onClick={() => void loadPageData()} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold">Retry loading</button>
     </div>;
@@ -1087,40 +1131,26 @@ export const RemediationCenterPage: React.FC = () => {
     <main className="mx-auto max-w-7xl space-y-5">
       <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-widest text-teal-700">Evidence-backed operations</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Remediation Center</h1>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-blue-700">Repair findings</p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Repair</h1>
+          <p className="text-sm text-amber-900">Chronological repair may not preserve earlier grouping constraints. The original upload is kept separate.</p>
           <p className="mt-1 text-sm text-slate-600">
             {dataset.name} · {datasetSummary.total.toLocaleString()} persisted findings · source files are never overwritten.
           </p>
         </div>
-        <nav aria-label="Dataset workflow" className="flex flex-wrap gap-2 text-xs">
-          <button type="button" onClick={() => navigate(`/datasets/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2">Dataset</button>
-          <button type="button" onClick={() => navigate(`/analysis-setup/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2">Analysis Setup</button>
-          <button type="button" onClick={() => navigate(`/analysis/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2">Analysis</button>
-          <button type="button" onClick={() => navigate(`/leakage-analysis/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2">Findings</button>
-          <button type="button" onClick={() => navigate(`/datasets/${id}?tab=history`)} className="rounded-md border border-slate-300 bg-white px-3 py-2">Audit History</button>
-        </nav>
+        <DatasetWorkflowNav datasetId={id} current="repair" />
       </header>
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[
-          ['Total findings', datasetSummary.total],
-          ['Open', datasetSummary.open],
-          ['Resolved', datasetSummary.resolved],
-          ['High severity', datasetSummary.high],
-        ].map(([label, count]) => (
-          <article key={label} className="rounded-xl border border-slate-200 bg-white p-4">
-            <p className="text-[11px] font-medium text-slate-500">{label}</p>
-            <p className="mt-1 text-2xl font-bold text-slate-900">{Number(count).toLocaleString()}</p>
-          </article>
-        ))}
+      <section className="intelligence-panel intelligence-grid" aria-label="Persisted findings summary">
+        <CountStack title="Finding status" rows={findingStatusRows(datasetSummary) ?? []} />
+        <CountStack title="Severity" rows={[{label:'Low',count:datasetSummary.low},{label:'Medium',count:datasetSummary.medium},{label:'High',count:datasetSummary.high},{label:'Other',count:datasetSummary.otherSeverity}]} />
       </section>
-      <section aria-label="Confirmed analysis configuration" className="rounded-xl border border-slate-200 bg-white p-4">
+      <details aria-label="Confirmed analysis configuration" className="rounded-xl border border-slate-200 bg-white p-4">
+        <summary className="cursor-pointer font-semibold">Last confirmed setup</summary>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Last confirmed analysis configuration</h2>
             <p className="mt-1 text-xs text-slate-600">
-              Persisted Analysis Setup choices prefill remediation selectors only. No repair action is automatically selected.
+              Confirmed scan settings prefill selectors only. No repair action is selected automatically.
             </p>
           </div>
           <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-700">
@@ -1151,6 +1181,44 @@ export const RemediationCenterPage: React.FC = () => {
         <p className="mt-3 text-[11px] text-slate-600">
           Entity overlap is defined by the selected identifier: choosing a sensor ID evaluates generalization to unseen sensors, while choosing a machine ID evaluates generalization to unseen machines. Confirm the intended unit before rebuilding a split.
         </p>
+      </details>
+      <section className="intelligence-panel flex flex-wrap items-end justify-between gap-3" aria-label="Repair source artifact">
+        <div>
+          <label htmlFor="repair-source-artifact" className="text-sm font-semibold">Repair source</label>
+          <p className="mt-1 text-xs text-slate-600">
+            Choose the immutable upload or an earlier verified output. The selected artifact is the actual input for preview and execution.
+          </p>
+        </div>
+        <select
+          id="repair-source-artifact"
+          className="workspace-select min-w-64"
+          value={repairSourceOperationId}
+          disabled={busy}
+          onChange={(event) => {
+            setRepairSourceOperationId(event.target.value);
+            setPlan(null);
+            setConfirmed(false);
+          }}
+        >
+          <option value="">Original upload</option>
+          {sourceArtifacts.filter((item) => item.status === 'completed' && item.outputFilename).map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.sourceOperationId
+                ? `Repaired artifact · parent ${item.sourceOperationId.slice(0, 8)}`
+                : 'Recorded artifact · parent not recorded'} · {item.completedAt ? formatDateTime(item.completedAt) : item.id.slice(0, 8)}
+            </option>
+          ))}
+        </select>
+        {sourceArtifacts.length < sourceArtifactsTotal && (
+          <button
+            type="button"
+            className="button-secondary text-xs"
+            disabled={loadingSourceArtifacts}
+            onClick={() => void loadMoreSourceArtifacts()}
+          >
+            {loadingSourceArtifacts ? 'Loading…' : `Load older artifacts (${sourceArtifacts.length} of ${sourceArtifactsTotal})`}
+          </button>
+        )}
       </section>
       {unclassifiedCount > 0 && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -1158,6 +1226,12 @@ export const RemediationCenterPage: React.FC = () => {
         </p>
       )}
 
+      <div className="intelligence-panel sticky top-20 z-10 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm font-semibold">{selectedFindingCount.toLocaleString()} findings selected</p>
+        <button type="button" className="button-primary" disabled={!selectedFindingCount} onClick={() => setRepairView(1)}>Review preview and apply</button>
+      </div>
+      <WorkspaceViews label="Repair workspace" activeView={repairView} onChange={setRepairView} views={[
+{title: "Findings & actions", content: <>
       <section aria-label="Detector remediation groups" className="space-y-3">
         {REMEDIATION_DETECTORS.map((detector) => (
           <DetectorSection
@@ -1183,7 +1257,9 @@ export const RemediationCenterPage: React.FC = () => {
 
       <TrainOnlyImputationPanel dataset={dataset} />
 
-      <section className="rounded-xl border border-teal-200 bg-white p-4 shadow-sm">
+</>},
+{title: "Preview & apply", content: <>
+      <section className="rounded-xl border border-blue-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Consolidated remediation plan</h2>
@@ -1194,7 +1270,7 @@ export const RemediationCenterPage: React.FC = () => {
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={clearAllSelections} disabled={plan?.status === 'previewed'} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40">Clear all selections</button>
             <button type="button" onClick={() => void handlePreview()} disabled={busy || selectedFindingCount === 0 || plan?.status === 'previewed'}
-              className="flex items-center gap-2 rounded-md bg-teal-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">
+              className="flex items-center gap-2 rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40 button-primary">
               {busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Wrench className="h-4 w-4" />}
               Preview selected actions
             </button>
@@ -1208,7 +1284,7 @@ export const RemediationCenterPage: React.FC = () => {
                 ? <CheckCircle2 className="mt-0.5 h-5 w-5 text-emerald-600" />
                 : plan.status === 'failed'
                   ? <AlertTriangle className="mt-0.5 h-5 w-5 text-rose-600" />
-                  : <ShieldCheck className="mt-0.5 h-5 w-5 text-teal-700" />}
+                  : <ShieldCheck className="mt-0.5 h-5 w-5 text-blue-700" />}
               <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-semibold text-slate-900">
                   {plan.status === 'previewed'
@@ -1244,7 +1320,7 @@ export const RemediationCenterPage: React.FC = () => {
             )}
             {plan.plan.analysisConfiguration && (
               <details className="rounded-lg border border-slate-200 bg-white p-3">
-                <summary className="cursor-pointer text-xs font-semibold text-slate-800">Analysis Setup and remediation columns</summary>
+                <summary className="cursor-pointer text-xs font-semibold text-slate-800">Confirmed scan columns</summary>
                 <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[10px] text-slate-700">
                   {JSON.stringify({
                     confirmedAnalysis: plan.plan.analysisConfiguration,
@@ -1373,9 +1449,11 @@ export const RemediationCenterPage: React.FC = () => {
         )}
       </section>
 
+</>},
+{title: "History", content: <>
       <section className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Clock3 className="h-4 w-4 text-teal-700" /> Remediation history</h2>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Clock3 className="h-4 w-4 text-blue-700" /> Remediation history</h2>
           {history.length === 0 ? (
             <p className="mt-3 text-xs text-slate-500">No persisted remediation plans are available for this dataset.</p>
           ) : (
@@ -1384,9 +1462,9 @@ export const RemediationCenterPage: React.FC = () => {
                 <li key={item.id} className="flex items-start justify-between gap-3 py-2.5">
                   <div className="min-w-0">
                     <p className="break-all font-mono text-[11px] font-semibold text-slate-800">{item.id}</p>
-                    <p className="mt-0.5 text-[10px] text-slate-500">{item.createdAt ? new Date(item.createdAt).toLocaleString() : 'Timestamp unavailable'} · {item.plan.detectorTypes.map(getFindingTypeLabel).join(', ') || 'No detector types recorded'}</p>
+                    <p className="mt-0.5 text-[10px] text-slate-500">{item.createdAt ? formatDateTime(item.createdAt) : 'Timestamp unavailable'} · {item.plan.detectorTypes.map(getFindingTypeLabel).join(', ') || 'No detector types recorded'}</p>
                     <details className="mt-1">
-                      <summary className="cursor-pointer text-[10px] font-semibold text-teal-800">Inspect persisted operation</summary>
+                      <summary className="cursor-pointer text-[10px] font-semibold text-blue-800">Inspect persisted operation</summary>
                       <dl className="mt-2 grid gap-x-3 gap-y-1 text-[10px] sm:grid-cols-2">
                         <dt className="text-slate-500">Operation type</dt><dd>{item.operationType}</dd>
                         <dt className="text-slate-500">Selected findings</dt><dd>{item.plan.selectedCount.toLocaleString()}</dd>
@@ -1428,7 +1506,7 @@ export const RemediationCenterPage: React.FC = () => {
           )}
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FileText className="h-4 w-4 text-teal-700" /> Recent dataset audit events</h2>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900"><FileText className="h-4 w-4 text-blue-700" /> Recent dataset audit events</h2>
           {!auditPage || auditPage.items.length === 0 ? (
             <p className="mt-3 text-xs text-slate-500">No audit events are available for this dataset.</p>
           ) : (
@@ -1436,11 +1514,11 @@ export const RemediationCenterPage: React.FC = () => {
               {auditPage.items.slice(0, 5).map((event) => (
                 <li key={event.id} className="py-2.5">
                   <p className="text-xs font-semibold text-slate-800">{event.eventType.replaceAll('_', ' ')}</p>
-                  <p className="mt-0.5 text-[10px] text-slate-500">{event.outcome} · {new Date(event.createdAt).toLocaleString()}</p>
+                  <p className="mt-0.5 text-[10px] text-slate-500">{event.outcome} · {formatDateTime(event.createdAt)}</p>
                   {event.operationId && <p className="mt-0.5 break-all font-mono text-[10px] text-slate-500">Operation {event.operationId}</p>}
                   {(event.failureReason || event.details) && (
                     <details className="mt-1">
-                      <summary className="cursor-pointer text-[10px] text-teal-800">Inspect event details</summary>
+                      <summary className="cursor-pointer text-[10px] text-blue-800">Inspect event details</summary>
                       <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-words text-[9px] text-slate-600">
                         {JSON.stringify({ failureReason: event.failureReason, details: event.details }, null, 2)}
                       </pre>
@@ -1451,11 +1529,12 @@ export const RemediationCenterPage: React.FC = () => {
             </ul>
           )}
           <button type="button" onClick={() => navigate(`/datasets/${id}?tab=history`)}
-            className="mt-3 text-[11px] font-semibold text-teal-800 underline underline-offset-2">
+            className="mt-3 text-[11px] font-semibold text-blue-800 underline underline-offset-2">
             Open full Audit History
           </button>
         </div>
       </section>
+</>}]}/>
       <div className="flex flex-wrap justify-between gap-2">
         <button type="button" onClick={() => void loadPageData()} className="flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
           <RefreshCw className="h-3.5 w-3.5" /> Refresh center

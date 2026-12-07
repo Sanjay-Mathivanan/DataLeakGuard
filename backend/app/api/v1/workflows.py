@@ -20,7 +20,7 @@ from app.db.session import get_db
 from app.schemas.workflows import (
     DistributionCreate, ImpactCreate, ModelArtifactRead, ModelEvaluationComparisonRead,
     ModelEvaluationCreate, ModelEvaluationRead, PartitionDistributionCreate,
-    PartitionDistributionRead, ProvenanceCreate, ProvenanceRead, ReportCreate,
+    PartitionDistributionRead, ProvenanceCreate, ProvenanceRead, ProvenanceInferenceCreate, ReportCreate,
 )
 from app.services.evaluation_service import (
     validate_evaluation_prerequisites,
@@ -41,6 +41,7 @@ from app.services.workflow_service import (
 )
 from app.services.activity_service import record_user_event
 from app.utils.artifact_storage import get_model_path, save_model_artifact
+from app.services import provenance_service
 
 router = APIRouter()
 
@@ -234,6 +235,28 @@ def create_provenance(data: ProvenanceCreate, db: Session = Depends(get_db), use
             "prediction_status": record.prediction_status}
 
 
+@router.post("/provenance/infer", status_code=201)
+def create_signed_inference_provenance(
+    data: ProvenanceInferenceCreate,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    dataset = _owned_dataset(db, data.dataset_id, user)
+    artifact = _owned_artifact(db, data.model_artifact_id, user)
+    return provenance_service.run(db, dataset, artifact, user, data)
+
+
+@router.post("/provenance/challenges", status_code=201)
+def issue_provenance_nonce_challenge(
+    data: ProvenanceInferenceCreate,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    dataset = _owned_dataset(db, data.dataset_id, user)
+    artifact = _owned_artifact(db, data.model_artifact_id, user)
+    return provenance_service.issue_challenge(db, dataset, artifact, user, data)
+
+
 @router.get("/provenance")
 def list_provenance(
     limit: int = Query(default=100, ge=1, le=500),
@@ -270,6 +293,51 @@ def get_provenance_record(
     return record
 
 
+@router.post("/provenance/{record_id}/verify")
+def verify_provenance_record(
+    record_id: str,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    record = db.query(models.ProvenanceRecord).filter_by(
+        id=record_id, owner_user_id=user.id
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Provenance record not found")
+    result = provenance_service.verify(db, record, user)
+    event = models.AuditEvent(
+        user_id=user.id, dataset_id=record.dataset_id, operation_id=record.id,
+        event_type="provenance_verification", outcome=result["overall"], details=result,
+    )
+    try:
+        db.add(event)
+        db.commit()
+        db.refresh(event)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Could not persist verification history") from None
+    return {**result, "verification_event_id": event.id, "verified_at": event.created_at}
+
+
+@router.get("/provenance/{record_id}/checks")
+def list_provenance_checks(
+    record_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    record = db.query(models.ProvenanceRecord).filter_by(
+        id=record_id, owner_user_id=user.id
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Provenance record not found")
+    events = db.query(models.AuditEvent).filter_by(
+        user_id=user.id, operation_id=record.id, event_type="provenance_verification",
+    ).order_by(models.AuditEvent.created_at.desc(), models.AuditEvent.id.desc()).limit(limit)
+    return [{"id": event.id, "created_at": event.created_at, "outcome": event.outcome,
+             "result": event.details} for event in events]
+
+
 @router.post("/distribution-comparisons", status_code=201)
 def compare_distributions(data: DistributionCreate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     reference = _owned_dataset(db, data.reference_dataset_id, user)
@@ -289,12 +357,16 @@ def compare_distributions(data: DistributionCreate, db: Session = Depends(get_db
 @router.get("/distribution-comparisons")
 def list_distribution_comparisons(
     limit: int = Query(default=100, ge=1, le=500),
+    skip: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
     records = db.query(models.DistributionComparison).filter(
         models.DistributionComparison.owner_user_id == user.id
-    ).order_by(models.DistributionComparison.created_at.desc()).limit(limit).all()
+    ).order_by(
+        models.DistributionComparison.created_at.desc(),
+        models.DistributionComparison.id.desc(),
+    ).offset(skip).limit(limit).all()
     return [
         {
             "id": item.id,

@@ -1,3 +1,4 @@
+import { SplitDistribution } from '../common/IntelligenceCharts';
 import React from 'react';
 import { SplitGenerationOperation } from '../../types';
 
@@ -69,7 +70,7 @@ export const SplitStrategyPanel: React.FC<SplitStrategyPanelProps> = ({
           key={option.id}
           className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 ${
             strategy === option.id
-              ? 'border-teal-500 bg-white ring-1 ring-teal-200'
+              ? 'border-blue-500 bg-white ring-1 ring-blue-200'
               : 'border-slate-200 bg-white'
           }`}
         >
@@ -166,6 +167,8 @@ export const SplitStrategyPanel: React.FC<SplitStrategyPanelProps> = ({
             {generationError}
           </p>
         )}
+        {operation && operation.rowCount > 0 && <SplitDistribution counts={operation.splitRowCounts} scope="Generated partition rows" />}
+
         {operation && (
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900" role="status">
             <p className="font-semibold">Verified generated split is ready for analysis.</p>

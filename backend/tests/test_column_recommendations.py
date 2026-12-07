@@ -208,6 +208,34 @@ def test_readmission_outcome_recommendation_beats_diagnosis_and_derived_features
     assert other_target["column_name"] == "outcome"
 
 
+def test_partition_membership_is_not_recommended_as_prediction_target_for_generic_names():
+    columns = [
+        {
+            "name": name,
+            "type": "object",
+            "uniqueCount": 2,
+            "missingCount": 0,
+            "statistics": {"kind": "categorical", "topValues": [
+                {"value": "train", "count": 3}, {"value": "test", "count": 2}
+            ]},
+        }
+        for name in ("partition_label", "cohort_assignment")
+    ]
+    preview = [
+        {"partition_label": "train", "cohort_assignment": "test"},
+        {"partition_label": "test", "cohort_assignment": "train"},
+    ]
+    result = recommend_columns(columns, 5, preview)
+    assert result["roles"]["target"]["recommendation"] is None
+    assert all(
+        candidate["score"] < 50
+        for candidate in result["roles"]["target"]["candidates"]
+    )
+    assert result["roles"]["split"]["recommendation"]["column_name"] in {
+        "partition_label", "cohort_assignment"
+    }
+
+
 def test_recommendations_handle_missing_profile_and_large_schema_deterministically():
     assert recommend_columns(None, None)["profiled_column_count"] == 0
     large_columns = [

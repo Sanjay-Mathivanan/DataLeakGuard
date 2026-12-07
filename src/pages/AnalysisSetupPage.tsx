@@ -1,3 +1,5 @@
+import { DatasetWorkflowNav } from '../components/dataset/DatasetWorkflowNav';
+import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowRight, LoaderCircle } from 'lucide-react';
@@ -312,7 +314,7 @@ export const AnalysisSetupPage: React.FC = () => {
   }
   if (error || !dataset || !id) {
     return <div className="space-y-3">
-      <h1 className="text-2xl font-bold text-slate-900">Analysis Setup</h1>
+      <h1 className="text-2xl font-bold text-slate-900">Scan setup</h1>
       <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error ?? 'Dataset is unavailable.'}</p>
     </div>;
   }
@@ -321,17 +323,11 @@ export const AnalysisSetupPage: React.FC = () => {
     <main className="mx-auto max-w-5xl space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-widest text-teal-700">Configuration · advisory suggestions</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Analysis Setup</h1>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-blue-700">Configuration · advisory suggestions</p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Scan setup</h1>
           <p className="mt-1 text-sm text-slate-600">Choose and confirm the columns and split strategy. Suggestions never change the configuration automatically.</p>
         </div>
-        <nav aria-label="Dataset workflow" className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => navigate(`/datasets/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Dataset</button>
-          <button type="button" onClick={() => navigate(`/analysis/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Analysis</button>
-          <button type="button" onClick={() => navigate(`/leakage-analysis/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Findings</button>
-          <button type="button" onClick={() => navigate(`/remediation/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Remediation Center</button>
-          <button type="button" onClick={() => navigate(`/datasets/${id}?tab=history`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Audit History</button>
-        </nav>
+        <DatasetWorkflowNav datasetId={id} current="setup" />
       </header>
 
       <section className="rounded-xl border border-slate-200 bg-white p-4">
@@ -341,8 +337,9 @@ export const AnalysisSetupPage: React.FC = () => {
           <div><span className="text-slate-500">Rows</span><p className="font-semibold">{dataset.sampleCount?.toLocaleString() ?? 'Unavailable'}</p></div>
           <div><span className="text-slate-500">Columns</span><p className="font-semibold">{dataset.featureCount?.toLocaleString() ?? columns.length}</p></div>
           <div><span className="text-slate-500">Format</span><p className="font-semibold">{dataset.format}</p></div>
-          <div><span className="text-slate-500">ID</span><p className="truncate font-mono font-semibold" title={dataset.id}>{dataset.id}</p></div>
+          <div><span className="text-slate-500">Type</span><p className="font-semibold">{dataset.type}</p></div>
         </div>
+        <details className="mt-2 text-xs text-slate-600"><summary>Technical details</summary><p className="mt-1 break-all font-mono">{dataset.id}</p></details>
       </section>
 
       {recommendationError && (
@@ -351,6 +348,8 @@ export const AnalysisSetupPage: React.FC = () => {
         </p>
       )}
 
+      <WorkspaceViews label="Scan setup" views={[
+{title: "Checks", content: <>
       <section className="rounded-xl border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-slate-900">Column configuration</h2>
         <p className="mt-1 text-xs text-slate-600">Recommendations are optional. Select a suggestion explicitly or search the full column list.</p>
@@ -376,25 +375,18 @@ export const AnalysisSetupPage: React.FC = () => {
                       ? `Selection: ${userConfirmed ? 'user-confirmed recommendation' : 'recommended; confirmation pending'}`
                       : `Selection: ${userConfirmed ? 'user-confirmed manual choice' : 'manual choice; confirmation pending'}`}
                 </p>
-                <div className="mt-3 rounded-md border border-slate-200 bg-white p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Recommendation</p>
-                    {recommended && (
-                      <button type="button" onClick={() => updateColumn(role, recommended.columnName)}
-                        className="rounded border border-teal-200 bg-teal-50 px-2 py-1 text-[10px] font-semibold text-teal-800">
-                        Use {recommended.columnName}
-                      </button>
-                    )}
-                  </div>
+                <div className="mt-2">
                   {recommendationsLoading ? (
                     <p role="status" className="mt-1 text-[11px] text-slate-500">Loading profile-based suggestion…</p>
                   ) : recommended ? (
                     <>
-                      <p className="mt-1 break-all font-mono text-xs font-semibold text-slate-900">{recommended.columnName}</p>
-                      <p className="mt-1 text-[11px] text-slate-600">{recommended.explanation}</p>
-                      <details className="mt-2">
-                        <summary className="cursor-pointer text-[10px] font-semibold text-teal-800">Why recommended? · Advanced details</summary>
+                      <div className="flex flex-wrap items-center gap-2 text-sm"><span className="text-slate-600">Suggested:</span><strong className="break-all">{recommended.columnName}</strong>
+                        <button type="button" onClick={() => updateColumn(role, recommended.columnName)} className="text-link">Use suggestion</button>
+                      </div>
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-xs text-blue-800">Why this suggestion?</summary>
                         <div className="mt-2 space-y-1 text-[10px] text-slate-600">
+                          <p>{recommended.explanation}</p>
                           <p>Heuristic rank: {recommended.score} points ({recommended.confidence}); not a probability.</p>
                           <p>Type: {recommended.profile.dataType} · unique values: {recommended.profile.uniqueCount ?? 'unavailable'} · missing: {recommended.profile.missingCount ?? 'unavailable'}</p>
                           {recommended.supportingSignals.map((signal) => <p key={signal}>Signal: {signal}</p>)}
@@ -415,8 +407,8 @@ export const AnalysisSetupPage: React.FC = () => {
             );
           })}
         </div>
-        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-          <p className="text-xs font-semibold text-slate-800">Composite entity key (optional)</p>
+        <details className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <summary className="text-sm font-semibold text-slate-800">Composite entity key (optional)</summary>
           <p className="mt-1 text-[11px] text-slate-600">
             Use multiple columns only when their combination defines one grouping unit. The system will not infer or add identifiers.
           </p>
@@ -466,7 +458,7 @@ export const AnalysisSetupPage: React.FC = () => {
               }
               setUserConfirmed(false);
             }}
-            className="mt-3 rounded border border-teal-300 bg-white px-3 py-2 text-xs font-semibold text-teal-800 disabled:opacity-50">
+            className="mt-3 rounded border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-800 disabled:opacity-50">
             Add grouping column
           </button>
           <p className="mt-2 text-[11px] text-slate-600">
@@ -474,9 +466,9 @@ export const AnalysisSetupPage: React.FC = () => {
               {[selection.entityColumn, ...additionalEntityColumns].filter(Boolean).join(' + ') || 'Not selected'}
             </span>
           </p>
-        </div>
-        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-          <p className="text-xs font-semibold text-slate-800">Exact-duplicate comparison</p>
+        </details>
+        <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <summary className="text-sm font-semibold text-slate-800">Exact-duplicate exclusions</summary>
           <p className="mt-1 text-[11px] text-slate-600">
             All source fields are compared by default; a selected existing or generated partition field is excluded automatically. Exclude an identifier only when you explicitly want rows with different values in that field to count as duplicate candidates.
           </p>
@@ -522,16 +514,16 @@ export const AnalysisSetupPage: React.FC = () => {
               setDuplicateExclusionColumns((current) => [...current, '']);
               setUserConfirmed(false);
             }}
-            className="mt-3 rounded border border-teal-300 bg-white px-3 py-2 text-[10px] font-semibold text-teal-800 disabled:opacity-50"
+            className="mt-3 rounded border border-blue-300 bg-white px-3 py-2 text-[10px] font-semibold text-blue-800 disabled:opacity-50"
           >
             Add excluded field
           </button>
           <p className="mt-2 text-[11px] text-slate-600">
             Explicit exclusions: <span className="font-mono">{duplicateExclusionColumns.filter(Boolean).join(' + ') || 'None'}</span>
           </p>
-        </div>
-        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-          <p className="text-xs font-semibold text-slate-800">Contamination comparison key (optional)</p>
+        </details>
+        <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <summary className="text-sm font-semibold text-slate-800">Contamination comparison key (optional)</summary>
           <p className="mt-1 text-[11px] text-slate-600">
             Select fields that identify the same sample across partitions. Without a configured key, analysis compares exact row content. Similarity alone is not treated as contamination.
           </p>
@@ -572,13 +564,13 @@ export const AnalysisSetupPage: React.FC = () => {
               setContaminationKeyColumns((current) => [...current, '']);
               setUserConfirmed(false);
             }}
-            className="mt-3 rounded border border-teal-300 bg-white px-3 py-2 text-xs font-semibold text-teal-800 disabled:opacity-50">
+            className="mt-3 rounded border border-blue-300 bg-white px-3 py-2 text-xs font-semibold text-blue-800 disabled:opacity-50">
             Add comparison field
           </button>
           <p className="mt-2 text-[11px] text-slate-600">
             Selected comparison: <span className="font-mono">{contaminationKeyColumns.filter(Boolean).join(' + ') || 'Exact row content'}</span>
           </p>
-        </div>
+        </details>
         <div className="mt-4 grid gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
           <label className="text-xs font-semibold text-slate-800" htmlFor="temporal-objective">
             Temporal evaluation objective
@@ -625,6 +617,8 @@ export const AnalysisSetupPage: React.FC = () => {
         </section>
       )}
 
+</>},
+{title: "Split strategy", content: <>
       <SplitStrategyPanel
         strategy={splitStrategy}
         groupAware={groupAwareSplit}
@@ -657,6 +651,8 @@ export const AnalysisSetupPage: React.FC = () => {
         onGenerate={() => void handleGenerateSplit()}
       />
 
+</>},
+{title: "Review & continue", content: <>
       <section className="rounded-xl border border-slate-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-slate-900">Configuration to be analyzed</h2>
         <dl className="mt-3 grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
@@ -684,11 +680,12 @@ export const AnalysisSetupPage: React.FC = () => {
         </label>
         <div className="mt-4 flex justify-end">
           <button type="button" onClick={continueToAnalysis} disabled={!confirmedSelectionReady || !userConfirmed}
-            className="flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-40">
+            className="flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-40 button-primary">
             Continue to Analysis <ArrowRight className="h-4 w-4" />
           </button>
         </div>
       </section>
+</>}]}/>
     </main>
   );
 };

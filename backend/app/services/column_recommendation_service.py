@@ -190,6 +190,13 @@ def _score_column(
             token, points = max(matched, key=lambda item: item[1])
             score += points
             signals.append(f"Column name contains the role token '{token}'.")
+        if len(split_labels) >= 2 or (
+            split_labels and tokens & {"split", "partition", "subset", "fold"}
+        ):
+            score -= 90
+            warnings.append(
+                "Observed partition labels indicate this may designate dataset membership, not a prediction target."
+            )
         derived_markers = tokens & {
             "after", "copy", "copied", "derived", "duplicate", "followup",
             "proxy", "post",

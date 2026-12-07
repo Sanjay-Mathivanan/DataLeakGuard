@@ -1,3 +1,7 @@
+import { CountBars, CountStack, detectors } from '../components/common/IntelligenceCharts';
+import { formatDateTime } from '../components/common/ListPagination';
+import { Link } from 'react-router-dom';
+import { DatasetWorkflowNav } from '../components/dataset/DatasetWorkflowNav';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Clock, Play, RotateCcw } from 'lucide-react';
@@ -86,6 +90,9 @@ export const AnalysisPage: React.FC = () => {
   const [temporalObjective, setTemporalObjective] =
     useState<TemporalEvaluationObjective>('future_prediction');
   const [configurationConfirmed, setConfigurationConfirmed] = useState(false);
+  const [resultType, setResultType] = useState('');
+  const [resultStatus, setResultStatus] = useState('');
+  const [resultSearch, setResultSearch] = useState('');
   const [setupOrigin, setSetupOrigin] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
@@ -118,6 +125,7 @@ export const AnalysisPage: React.FC = () => {
     setRecommendationsLoading(false);
     setRecommendationsError(null);
     setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
     setAnalysisError(null);
     setAttemptedOptions(null);
     setConfigurationConfirmed(setup?.confirmed === true);
@@ -156,6 +164,7 @@ export const AnalysisPage: React.FC = () => {
           setLoadError('Dataset not found.');
         } else {
           setDataset(result);
+          if (setup?.confirmed) return;
           setRecommendationsLoading(true);
           getColumnRecommendations(id)
             .then((response) => {
@@ -221,6 +230,7 @@ export const AnalysisPage: React.FC = () => {
     }
     setConfigurationConfirmed(false);
     setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
     setAnalysisError(null);
     setAttemptedOptions(null);
   };
@@ -233,6 +243,7 @@ export const AnalysisPage: React.FC = () => {
     setSplitGenerationError(null);
     setConfigurationConfirmed(false);
     setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
     setAnalysisError(null);
     setAttemptedOptions(null);
   };
@@ -248,6 +259,7 @@ export const AnalysisPage: React.FC = () => {
     setSplitOperation(null);
     setConfigurationConfirmed(false);
     setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
     try {
       const operation = await generateDatasetSplit(id, {
         testRatio: splitRatio,
@@ -283,6 +295,7 @@ export const AnalysisPage: React.FC = () => {
     setIsRunning(true);
     setAnalysisError(null);
     setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
     setAttemptedOptions(options);
 
     try {
@@ -307,6 +320,8 @@ export const AnalysisPage: React.FC = () => {
     stageOptions,
     isRunning ? 'running' : analysisError ? 'failed' : 'not_started'
   );
+  const visibleStages = stages.filter((stage) => stage.status !== 'skipped');
+  const skippedStages = stages.filter((stage) => stage.status === 'skipped');
   const completedCount = stages.filter((stage) => stage.status === 'completed').length;
   const attemptedCount = stages.filter((stage) =>
     ['completed', 'review_required', 'failed', 'running'].includes(stage.status)
@@ -350,25 +365,17 @@ export const AnalysisPage: React.FC = () => {
     <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in duration-200">
       <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-mono text-teal-700 uppercase tracking-wider font-semibold">
-            Pipeline Execution Node
+          <span className="text-xs font-mono text-blue-700 uppercase tracking-wider font-semibold">
+            Leakage scan
           </span>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 font-mono mt-1">
-            Leakage Analysis
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
+            Leakage scan
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             Configure optional columns for {dataset?.name || id || 'the selected dataset'}. Exact-duplicate detection always runs.
           </p>
         </div>
-        {id && (
-          <nav aria-label="Dataset workflow" className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => navigate(`/datasets/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Dataset</button>
-            <button type="button" onClick={() => navigate(`/analysis-setup/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Analysis Setup</button>
-            <button type="button" onClick={() => navigate(getDatasetWorkflowPath('findings', id))} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Findings</button>
-            <button type="button" onClick={() => navigate(`/remediation/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Remediation Center</button>
-            <button type="button" onClick={() => navigate(`/datasets/${id}?tab=history`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Audit History</button>
-          </nav>
-        )}
+        {id && <DatasetWorkflowNav datasetId={id} current="scan" />}
       </header>
 
       {isLoadingDataset ? (
@@ -397,7 +404,7 @@ export const AnalysisPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => navigate(getDatasetWorkflowPath('dataset', id))}
-                  className="text-xs font-semibold text-teal-800 underline underline-offset-2"
+                  className="text-xs font-semibold text-blue-800 underline underline-offset-2"
                 >
                   Dataset profile and history
                 </button>
@@ -421,7 +428,7 @@ export const AnalysisPage: React.FC = () => {
               <div>
                 <dt className="text-slate-500">Last successful analysis</dt>
                 <dd className="mt-1 font-semibold text-slate-900">
-                  {dataset.lastAnalysis ? new Date(dataset.lastAnalysis).toLocaleString() : 'Not available'}
+                  {dataset.lastAnalysis ? formatDateTime(dataset.lastAnalysis) : 'Not available'}
                 </dd>
               </div>
             </dl>
@@ -431,7 +438,7 @@ export const AnalysisPage: React.FC = () => {
             <section className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Confirmed analysis configuration</h2>
+                  <h2 className="text-sm font-semibold text-slate-900">Ready to scan</h2>
                   <p className="mt-1 text-xs text-slate-600">
                     These are the exact user-confirmed selections passed to the backend. No recommendation was applied automatically.
                   </p>
@@ -439,11 +446,11 @@ export const AnalysisPage: React.FC = () => {
                 {id && (
                   <button type="button" onClick={() => navigate(`/analysis-setup/${id}`)}
                     className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
-                    Change configuration
+                    Edit configuration
                   </button>
                 )}
               </div>
-              <dl className="mt-4 grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
+              <details className="mt-4"><summary>Review selected fields</summary><dl className="mt-3 grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
                 <dt className="text-slate-500">Target</dt><dd className="break-all font-mono">{selection.targetColumn || 'Not selected'}</dd>
                 <dt className="text-slate-500">Entity key</dt><dd className="break-all font-mono">{entityColumns.join(' + ') || selection.entityColumn || 'Not selected'}</dd>
                 <dt className="text-slate-500">Contamination comparison</dt><dd className="break-all font-mono">{contaminationKeyColumns.join(' + ') || 'Exact row content'}</dd>
@@ -452,19 +459,16 @@ export const AnalysisPage: React.FC = () => {
                 <dt className="text-slate-500">Split strategy</dt><dd>{splitStrategy}</dd>
                 <dt className="text-slate-500">Split column</dt><dd className="break-all font-mono">{selection.splitColumn || 'Not selected'}</dd>
                 {splitOperation && <><dt className="text-slate-500">Generated split operation</dt><dd className="break-all font-mono">{splitOperation.id}</dd></>}
-              </dl>
+              </dl></details>
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-                <label className="flex items-start gap-2 text-xs text-slate-700">
-                  <input type="checkbox" checked={configurationConfirmed} onChange={(event) => setConfigurationConfirmed(event.target.checked)} disabled={isRunning} className="mt-0.5" />
-                  <span>Confirm these selections for this analysis request.</span>
-                </label>
+                <span className="text-sm text-slate-600">Confirmed in scan setup</span>
                 <button
                   onClick={() => void startAnalysis()}
                   disabled={isRunning || isLoadingDataset || !configurationConfirmed || !splitReady}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-50 flex items-center gap-2"
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 flex items-center gap-2 button-primary"
                 >
                   {isRunning ? <Clock className="w-4 h-4 animate-spin" /> : analysisResult ? <RotateCcw className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                  {isRunning ? 'Analysis running…' : analysisResult ? 'Run again' : 'Run configured analysis'}
+                  {isRunning ? 'Analysis running…' : analysisResult ? 'Run again' : 'Scan for leakage'}
                 </button>
               </div>
             </section>
@@ -511,6 +515,7 @@ export const AnalysisPage: React.FC = () => {
                     setSplitGenerationConfirmed(false);
                     setConfigurationConfirmed(false);
                     setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
                   }}
                   className="mt-0.5"
                 />
@@ -529,6 +534,7 @@ export const AnalysisPage: React.FC = () => {
                 setSplitGenerationConfirmed(false);
                 setConfigurationConfirmed(false);
                 setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
               }}
               onRandomSeedChange={(value) => {
                 setSplitSeed(value);
@@ -536,6 +542,7 @@ export const AnalysisPage: React.FC = () => {
                 setSplitGenerationConfirmed(false);
                 setConfigurationConfirmed(false);
                 setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
               }}
               generationConfirmed={splitGenerationConfirmed}
               onGenerationConfirmedChange={setSplitGenerationConfirmed}
@@ -552,6 +559,7 @@ export const AnalysisPage: React.FC = () => {
                   setTemporalObjective(event.target.value as TemporalEvaluationObjective);
                   setConfigurationConfirmed(false);
                   setAnalysisResult(null);
+    setResultType(''); setResultStatus(''); setResultSearch('');
                   setAttemptedOptions(null);
                 }}
                 className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-2 font-normal"
@@ -627,14 +635,14 @@ export const AnalysisPage: React.FC = () => {
               <button
                 onClick={() => void startAnalysis()}
                 disabled={isRunning || isLoadingDataset || !configurationConfirmed || !splitReady}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white disabled:opacity-50 flex items-center gap-2"
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 flex items-center gap-2 button-primary"
               >
                 {isRunning
                   ? <Clock className="w-4 h-4 animate-spin" />
                   : analysisResult
                     ? <RotateCcw className="w-4 h-4" />
                     : <Play className="w-4 h-4" />}
-                {isRunning ? 'Analysis running…' : analysisResult ? 'Run again' : 'Run configured analysis'}
+                {isRunning ? 'Analysis running…' : analysisResult ? 'Run again' : 'Scan for leakage'}
               </button>
             </div>
           </section>
@@ -652,7 +660,7 @@ export const AnalysisPage: React.FC = () => {
                     : 'Only a successful backend response marks configured detectors completed.'}
                 </p>
               </div>
-              <span className="text-xs font-mono font-bold text-teal-800 whitespace-nowrap">
+              <span className="text-xs font-mono font-bold text-blue-800 whitespace-nowrap">
                 {attemptedCount
                   ? `${completedCount}/${attemptedCount} configured detectors completed`
                   : 'Not run yet'}
@@ -660,17 +668,17 @@ export const AnalysisPage: React.FC = () => {
             </div>
             <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
               <div
-                className="h-full bg-teal-600 transition-all"
+                className="h-full bg-blue-600 transition-all"
                 style={{ width: `${attemptedCount ? (completedCount / attemptedCount) * 100 : 0}%` }}
               />
             </div>
 
             <div className="mt-4 divide-y divide-slate-100">
-              {stages.map((stage) => (
-                <div key={stage.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              {visibleStages.map((stage) => (
+                <div key={stage.id} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-semibold text-slate-900">{stage.name}</p>
-                    <p className="text-[11px] text-slate-500">{stage.description}</p>
+                    <p className="text-sm font-semibold text-slate-900">{stage.name}</p>
+                    {stage.description && <details className="mt-0.5 text-xs text-slate-500"><summary>Details</summary><p className="mt-1">{stage.description}</p></details>}
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     {['completed', 'review_required'].includes(stage.status) && (
@@ -681,7 +689,7 @@ export const AnalysisPage: React.FC = () => {
                     {['failed', 'review_required'].includes(stage.status)
                       && <AlertTriangle className={`w-4 h-4 ${stage.status === 'failed' ? 'text-rose-600' : 'text-amber-600'}`} />}
                     {stage.status === 'completed' && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
-                    {stage.status === 'running' && <Clock className="w-4 h-4 text-teal-600 animate-spin" />}
+                    {stage.status === 'running' && <Clock className="w-4 h-4 text-blue-600 animate-spin" />}
                     <span className={`text-[11px] font-mono ${
                       stage.status === 'failed' ? 'text-rose-700' :
                       ['needs_configuration', 'review_required'].includes(stage.status) ? 'text-amber-700' :
@@ -693,6 +701,10 @@ export const AnalysisPage: React.FC = () => {
                 </div>
               ))}
             </div>
+            {skippedStages.length > 0 && <details className="mt-2 border-t border-slate-100 pt-2">
+              <summary className="text-sm text-slate-600">Skipped stages ({skippedStages.length})</summary>
+              <ul className="mt-2 divide-y divide-slate-100">{skippedStages.map((stage) => <li key={stage.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span>{stage.name}</span><span className="text-slate-600">{statusLabels[stage.status]}</span></li>)}</ul>
+            </details>}
 
             {analysisError && (
               <p className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800" role="alert">
@@ -747,11 +759,16 @@ export const AnalysisPage: React.FC = () => {
                     No findings were returned for this request. Detectors that were not requested or were skipped were not evaluated.
                   </p>
                 ) : (
-                  <div className="mt-3">
-                    <GroupedFindings
-                      findings={analysisResult.findings}
-                      sourceLabel="Current analysis response. This is distinct from the complete persisted-findings search and pagination view."
-                    />
+                  <div className="mt-3 space-y-4">
+                    <div className="intelligence-grid">
+                      <CountBars title="Findings returned by evaluated detectors" rows={detectors.filter(([key]) => analysisResult.stages.some(stage => stage.findingType === key && ['completed','review_required'].includes(stage.status)) || analysisResult.findings.some(finding => finding.findingType === key)).map(([key,label]) => ({key,label,count:analysisResult.findings.filter(finding => finding.findingType === key).length}))} selected={resultType} onSelect={key => setResultType(resultType === key ? '' : key)} />
+                      <CountStack title="Returned findings by severity" rows={Array.from(new Set(analysisResult.findings.map(item => item.severity))).map(label => ({label, count:analysisResult.findings.filter(item => item.severity === label).length}))} />
+                    </div>
+                    <div className="flex flex-wrap items-end gap-3"><label className="grid gap-1">Search returned findings<input type="search" className="border px-2" value={resultSearch} onChange={event => setResultSearch(event.target.value)} /></label>
+                    <label className="grid gap-1">Category<select className="border px-2" value={resultType} onChange={event => setResultType(event.target.value)}><option value="">All categories</option>{detectors.map(([key,label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+                    <label className="grid gap-1">Status<select className="border px-2" value={resultStatus} onChange={event => setResultStatus(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(analysisResult.findings.map(item => item.status))).map(status => <option key={status}>{status}</option>)}</select></label>
+                    {id && <Link className="button-secondary" to={`/repair/${id}`}>Repair findings</Link>}</div>
+                    <GroupedFindings findings={analysisResult.findings.filter(item => (!resultType || item.findingType === resultType) && (!resultStatus || item.status === resultStatus) && `${item.id} ${item.findingType} ${item.description}`.toLowerCase().includes(resultSearch.trim().toLowerCase()))} sourceLabel="Current scan response · not the complete persisted history" />
                   </div>
                 )}
               </section>

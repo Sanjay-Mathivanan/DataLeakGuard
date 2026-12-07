@@ -2,6 +2,8 @@
 
 **December 2, 2026 — Model Integrity:** The earlier pre-check hash match, speculative metadata and interactive history gaps are corrected. Registered inference and behavioral checks now execute in the tested pinned Docker worker. Byte agreement remains distinct from behavioral assurance. Deployment limitations and evidence: [audit and verification](STEP_8_MODEL_INTEGRITY.md); later dated addenda supersede earlier “worker open” statements.
 
+**December 3, 2026 — Inference Provenance:** The page now calls an authenticated signed-inference path reusing the isolated worker. Canonical input/output/configuration/artifact hashes, Ed25519 signatures, request-bound expiring nonce challenges, verification and verification history are implemented and focused-tested. Legacy metadata-only records remain unsigned. Production KMS and browser E2E are not verified. Test activity also changed `backend/test.db`; task-start hash and exact writer are unknown. Test isolation remains unresolved despite added guards, so the DB is not certified preserved and further backend testing is paused. See `STEP_8_MODEL_INTEGRITY.md`.
+
 **Generated:** 2026-10-29  
 **Repository:** `Sanjay-Mathivanan/DataLeakGuard`  
 **Branch:** `main`  

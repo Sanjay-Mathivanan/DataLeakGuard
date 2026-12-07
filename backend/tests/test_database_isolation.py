@@ -3,12 +3,37 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.db import session
+from app.core.config import Settings
 from tests.database_isolation import require_disposable_test_database_url
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_application_database_url_is_required_and_actionable(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(
+        ValidationError, match="DATABASE_URL must be explicitly configured"
+    ):
+        Settings(_env_file=None)
+
+
+def test_application_database_url_rejects_blank_value():
+    with pytest.raises(
+        ValidationError, match="DATABASE_URL must be explicitly configured"
+    ):
+        Settings(_env_file=None, DATABASE_URL="  ")
+
+
+def test_explicit_application_database_url_is_accepted_without_opening_it():
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite:///./dataleakguard_dev.sqlite",
+    )
+    assert settings.DATABASE_URL == "sqlite:///./dataleakguard_dev.sqlite"
 
 
 def test_missing_disposable_database_configuration_fails_closed():
@@ -45,6 +70,18 @@ def test_api_database_fixture_uses_only_its_owned_tmp_path(test_db, tmp_path):
     actual = Path(engine.url.database).resolve()
     assert actual.is_relative_to(tmp_path.resolve())
     assert actual != (PROJECT_ROOT / "backend" / "test.db").resolve()
+    assert session.SessionLocal is factory
+
+
+def test_unoverridden_database_dependency_still_uses_disposable_fixture(test_db, tmp_path):
+    dependency = session.get_db()
+    db = next(dependency)
+    try:
+        actual = Path(db.get_bind().url.database).resolve()
+        assert actual.is_relative_to(tmp_path.resolve())
+        assert actual != (PROJECT_ROOT / "backend" / "test.db").resolve()
+    finally:
+        dependency.close()
 
 
 def test_browser_database_and_vault_are_private_and_cleanup_is_scoped():

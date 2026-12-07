@@ -1,6 +1,20 @@
 # DataLeakGuard-CV
 
+## Phase 3 implementation status
+
+The current worktree contains Phase 3 changes for model security, prediction/provenance, evaluation, distribution and partition comparison, impact, reports and account settings. Distribution comparisons now display actual recorded metrics and paginated owned history without unsupported fixed-threshold diagnoses. A previously reported comparison-history HTTP 500 was not reproduced against the disposable test schema; its root cause remains unresolved. The backend suite passed 468 tests with 25 skipped; TypeScript and production build passed. Frontend unit tests, manual visual acceptance and deployment validation remain pending. This application is not certified production-ready: deployment requires operator-verified database/storage configuration, the isolated worker environment, signing/key-custody decisions and operational backup/recovery validation. See the project master context and dated Phase 3 update.
+
+**December 5, 2026 — Phase 1 premium design foundation:** Established the midnight-indigo navigation and light analytical workspace tokens, consistent type/control styling, branded responsive authentication, keyboard-accessible page search, and a data-backed dashboard. Dashboard metrics and charts preserve their actual scopes; values are not fabricated. No new dependencies or backend changes. Manual visual approval is pending before Phase 2. See `update.d/2026-12-05-phase-1-premium-ui-foundation.md`.
+
+**December 4, 2026:** UI transformation continuation: prediction input is now progressive-disclosed and saved history no longer preselects old evidence. Frontend test suite, TypeScript check, and production build passed. Browser review was intentionally not performed; manual visual review remains pending. See `update.d/2026-12-04-complete-ui-ux-transformation.md`.
+
+**December 3, 2026:** Feature-page refresh: dataset upload, profiling, findings, and split results have clearer controls and data summaries. Model checks and signed prediction evidence use guided sections and expandable evidence. Other feature screens received targeted guidance; see the dated update for scope and validation.
+
 **Model Integrity (December 2, 2026):** Registered ONNX, supported PyTorch `linear-f32-v1` state dictionaries, and TorchScript execute through a restricted pinned Docker worker. Persisted, explicitly approved golden vectors and fingerprint baselines, behavioral verification, drift analysis, hash checks, and owner-scoped history are integrated. Full current evidence and deployment limits are in [Step 8](STEP_8_MODEL_INTEGRITY.md); historical model test counts below describe older code.
+
+**Inference Provenance (December 3, 2026):** A new authenticated flow can run validated tensor inputs through that same Docker worker, create a server-bound one-time nonce, hash canonical evidence, sign with Ed25519, persist owner-scoped records, and verify signatures/artifact bytes. The legacy metadata-only endpoint remains available and old entries remain unsigned. Signing defaults to disabled; only an explicitly configured external local key file is currently supported. A production KMS provider and browser E2E for this provenance page are not yet verified. See the current addendum in [Step 8](STEP_8_MODEL_INTEGRITY.md).
+
+**UI/UX refresh (December 3, 2026):** The application now uses a consistent light workspace with a collapsible dark navigation rail, clearer dashboard summaries and workflow entry points, refined account forms, and responsive layout improvements. Dashboard values remain API-backed; no security score or sample production metrics were added. Browser checks used explicitly mocked API responses and did not exercise backend workflows.
 
 An evidence-oriented dataset integrity and leakage review application for tabular machine-learning data. The implemented analysis and repair workflows support CSV and XLSX datasets; ZIP uploads have a limited image-profiling path, not computer-vision leakage analysis.
 
@@ -60,7 +74,7 @@ The current application is focused on structured CSV/XLSX workflows. It does not
 
 ### Partial or not implemented
 
-Model integrity is implemented as owner-scoped artifact registration, storage, and SHA-256 verification; inference provenance stores metadata and explicitly records `no_prediction`; distribution shift stores tabular comparisons; impact metrics store finding/operation counts; and reports are persisted and downloadable as JSON or HTML. Model execution, retraining, behavioral verification, accuracy comparison, PDF generation, and fabricated predictions are not implemented.
+Model Integrity has owner-scoped artifact registration, SHA-256 checks and Docker-isolated inference/behavioral workflows. Inference Provenance now has a signed inference path when a signing provider is configured; the backward-compatible metadata endpoint still stores `no_prediction`. Distribution shift stores tabular comparisons; impact metrics store finding/operation counts; reports are persisted and downloadable as JSON or HTML. Retraining and model accuracy comparison are not provided.
 
 The model, provenance, distribution, impact, and report screens now call the
 corresponding backend workflows. Browser coverage is still incomplete; see
@@ -208,7 +222,21 @@ fitted values, missing counts, hashes and post-operation verification.
 
 ## Database and migrations
 
-The default is `DATABASE_URL=sqlite:///./test.db`. Because the path is relative to the process working directory, starting Uvicorn from `backend/` uses `backend/test.db`. Configuration is in `backend/app/core/config.py`; sessions are created in `backend/app/db/session.py`.
+`DATABASE_URL` is required; application startup no longer falls back to
+`sqlite:///./test.db`. Configure an explicit application database in
+`backend/.env` or the process environment. The checked-in example uses
+`sqlite:///./dataleakguard_dev.sqlite` (relative to the backend process working
+directory). The tracked `backend/test.db` has uncertified historical contents
+and must not be used as a test database.
+
+Backend tests use a separate, mandatory `DLCV_TEST_DATABASE_URL`. Set it to
+`sqlite:///:memory:` before starting pytest. The test bootstrap fails closed
+when it is missing or file-backed; API tests then use private per-test SQLite
+files under pytest's temporary directory. The E2E model-vault harness owns a
+temporary database and artifact vault.
+
+Configuration is in `backend/app/core/config.py`; the shared SQLAlchemy engine
+and session factories are created in `backend/app/db/session.py`.
 
 | Table/model | Purpose and notable fields |
 |---|---|
@@ -235,7 +263,11 @@ The API prefix defaults to `/api/v1`. Swagger UI is available at `http://127.0.0
 | POST/GET | `/model-artifacts` | Register or list owned model artifacts |
 | GET | `/model-artifacts/{id}/verify` | Recompute and compare the artifact SHA-256 |
 | GET | `/model-artifacts/{id}/download` | Download an owned artifact |
-| POST/GET | `/provenance` | Store or list metadata-only provenance records |
+| POST/GET | `/provenance` | Create legacy metadata-only records or list owner-scoped provenance |
+| POST | `/provenance/challenges` | Issue a short-lived owner/artifact/request-bound nonce |
+| POST | `/provenance/infer` | Consume a nonce, execute real worker inference, sign and persist evidence |
+| POST | `/provenance/{id}/verify` | Recheck evidence signature, artifact bytes and nonce binding; append verification history |
+| GET | `/provenance/{id}/checks` | Read owner-scoped verification history |
 | POST/GET | `/distribution-comparisons` | Compare and list owned tabular dataset distributions |
 | POST/GET | `/impact-metrics` | Persist or retrieve finding/operation impact counts |
 | POST/GET/DELETE | `/reports` | Create, list, or delete persisted reports |
@@ -297,7 +329,16 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-The backend reads settings through `pydantic-settings`. `backend/.env.example` lists non-secret settings including `API_V1_STR`, `PROJECT_NAME`, `DATABASE_URL`, and `BACKEND_CORS_ORIGINS`. The backend also supports `MAX_UPLOAD_SIZE_MB`, which defaults to 100 MB in code. The frontend API client reads `VITE_API_BASE_URL` and defaults to the relative path `/api/v1`. When running frontend and backend on separate local origins, use one canonical host consistently. The repository's local configuration uses `localhost` for both services:
+The backend reads settings through `pydantic-settings`. Copy `backend/.env.example`
+to `backend/.env` and explicitly configure `DATABASE_URL` for normal application
+startup; the example points to a separate local development database. For tests,
+set `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` in the test process environment
+instead. Do not point either test setup or test commands at the tracked
+`backend/test.db`. The backend also supports `MAX_UPLOAD_SIZE_MB`, which
+defaults to 100 MB in code. The frontend API client reads `VITE_API_BASE_URL`
+and defaults to the relative path `/api/v1`. When running frontend and backend
+on separate local origins, use one canonical host consistently. The
+repository's local configuration uses `localhost` for both services:
 
 ```text
 VITE_API_BASE_URL=http://localhost:8000/api/v1
@@ -341,7 +382,7 @@ The repository's configured test and check commands are:
 
 | Purpose | Command (run from `backend/` or repository root as noted) |
 |---|---|
-| Backend tests | `python -m pytest tests -q -p no:cacheprovider` from `backend/` (use an isolated source copy for the full suite) |
+| Backend tests | Set `$env:DLCV_TEST_DATABASE_URL='sqlite:///:memory:'`, then run `python -m pytest tests -q -p no:cacheprovider` from `backend/` (use an isolated source copy for the full suite) |
 | Migration test | `python -m pytest tests/test_operation_metadata_migration.py -v` from `backend/` |
 | Combined repair test | `python -m pytest tests/test_combined_repair.py -v` from `backend/` |
 | Migration + combined repair | `python -m pytest tests/test_operation_metadata_migration.py tests/test_combined_repair.py -v` from `backend/` |
@@ -349,7 +390,11 @@ The repository's configured test and check commands are:
 | TypeScript check | `npm run lint` (executes `tsc --noEmit`) or `npx tsc --noEmit` from repository root. |
 | Production build | `npm run build` from repository root. |
 
-**Safety:** backend tests use a test SQLite fixture, but several test paths interact with fixed storage locations. Run backend tests only in a disposable backend/project copy configured with temporary database and storage; do not point tests at the working `backend/test.db` or populated `backend/storage`.
+**Safety:** backend tests fail closed unless `DLCV_TEST_DATABASE_URL` is explicitly
+set to in-memory SQLite. API fixtures use per-test temporary databases and
+isolated storage; E2E owns a temporary database and vault. Never use the tracked
+`backend/test.db` or populated project storage as test resources. The historical
+writer of the prior `backend/test.db` modification remains unknown.
 
 **Previously reported test evidence:** migration plus combined repair: 10 passed, 0 failed, 14 warnings in an isolated temporary copy/database. Other historical reports include a backend run of 133 passed and 14 failed (147 total) in `PHASE_5_8E_FINAL_VERIFICATION.md`; the failures were reported there as pre-existing, but that historical attribution has not been independently revalidated here. Do not treat either report as a fresh full-suite result.
 

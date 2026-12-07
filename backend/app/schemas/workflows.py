@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
+from app.schemas.model_behavior import VectorInput
 
 
 class ModelArtifactRead(BaseModel):
@@ -35,6 +36,35 @@ class ProvenanceRead(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ProvenanceInferenceCreate(BaseModel):
+    dataset_id: str
+    model_artifact_id: str
+    architecture: Optional[Literal["linear-f32-v1"]] = None
+    vectors: List[VectorInput] = Field(min_length=1, max_length=8)
+    preprocessing: Dict[str, Any] = Field(default_factory=dict)
+    inference_config: Dict[str, Any] = Field(default_factory=dict)
+    nonce_challenge: Optional[str] = Field(default=None, min_length=32, max_length=128)
+
+    @field_validator("preprocessing", "inference_config")
+    @classmethod
+    def json_safe_metadata(cls, value):
+        import json
+        try:
+            json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Metadata must contain finite JSON values") from None
+        return value
+
+
+class ProvenanceVerifyResult(BaseModel):
+    record_id: str
+    inference_execution: str
+    artifact_integrity: str
+    signature_validity: str
+    replay_protection: str
+    overall: str
 
 
 class DistributionCreate(BaseModel):

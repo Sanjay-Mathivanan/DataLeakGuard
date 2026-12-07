@@ -1213,7 +1213,8 @@ function mapRemediationPlanRecord(value: unknown): RemediationPlanRecord {
 
 export async function previewRemediationPlan(
   datasetId: string,
-  actions: RemediationActionRequest[]
+  actions: RemediationActionRequest[],
+  sourceOperationId?: string | null
 ): Promise<RemediationPlanRecord> {
   if (!actions.length) throw new Error('Select at least one remediation action.');
   const response = await apiFetch(
@@ -1221,7 +1222,10 @@ export async function previewRemediationPlan(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actions }),
+      body: JSON.stringify({
+        actions,
+        ...(sourceOperationId ? { source_operation_id: sourceOperationId } : {}),
+      }),
     }
   );
   if (!response.ok) {
@@ -1674,12 +1678,12 @@ export async function getImpactAnalysis(datasetId: string): Promise<ImpactAnalys
     metrics: Record<string, number>;
   };
   const metrics = [
-    ['Findings', payload.metrics.findings_total ?? 0],
-    ['Open findings', payload.metrics.findings_open ?? 0],
-    ['High severity', payload.metrics.findings_high_severity ?? 0],
-    ['Operations', payload.metrics.operations_total ?? 0],
-    ['Affected rows', payload.metrics.affected_rows ?? 0],
-  ].map(([metric, value]) => ({
+    ['Findings', payload.metrics.findings_total],
+    ['Open findings', payload.metrics.findings_open],
+    ['High severity', payload.metrics.findings_high_severity],
+    ['Operations', payload.metrics.operations_total],
+    ['Affected rows', payload.metrics.affected_rows],
+  ].filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value >= 0).map(([metric, value]) => ({
     metric: String(metric),
     contaminated: Number(value),
     corrected: Number(value),
@@ -1691,6 +1695,7 @@ export async function getImpactAnalysis(datasetId: string): Promise<ImpactAnalys
     modelName: 'No model evaluation configured',
     taskType: 'Persisted dataset impact metrics',
     metrics,
+    recordedMetrics: payload.metrics,
     evaluationInflationSummary: {
       accuracyDifference: 0,
       f1Difference: 0,
@@ -2001,90 +2006,185 @@ export async function getInferenceRecords(): Promise<InferenceRecord[]> {
   const response = await apiFetch(`${getApiBaseUrl()}/provenance`);
   if (!response.ok) throw await readApiError(response, 'Could not load provenance records');
   const records = await response.json() as Array<{ id: string; dataset_id: string; metadata: Record<string, unknown>; created_at?: string; prediction_status: string }>;
-  return records.map((record): InferenceRecord => ({
-    // Backend-derived fields (from provenance metadata):
+  return records.map((record): InferenceRecord => {
+    const evidence = isRecord(record.metadata) ? record.metadata : {};
+    const payload = isRecord(evidence.signed_payload) ? evidence.signed_payload : {};
+    const inputs = Array.isArray(payload.inputs) ? payload.inputs : [];
+    const outputs = Array.isArray(payload.outputs) ? payload.outputs : [];
+    const config = isRecord(payload.configuration) ? payload.configuration : {};
+    return ({
     id: record.id,
     timestamp: record.created_at ?? 'Unavailable',
-    modelId: String(record.metadata.model_id ?? 'not-configured'),
-    inputHash: String(record.metadata.input_hash ?? 'Not supplied'),
-    outputHash: String(record.metadata.output_hash ?? 'Not supplied'),
-    configHash: String(record.metadata.config_hash ?? 'Not supplied'),
-    nonce: String(record.metadata.nonce ?? 'Not supplied'),
-    sequenceNumber: Number(record.metadata.sequence_number ?? 0),
-    digitalSignature: String(record.metadata.signature ?? 'Not supplied'),
-    verificationStatus: record.prediction_status === 'Tampered' || record.prediction_status === 'Replay Detected'
-      ? record.prediction_status
-      : 'Metadata persisted',
-    // Frontend-simulated fields (no ML runtime in backend):
-    modelName: 'Provenance metadata only',
-    prediction: { label: 'No prediction', confidence: null },
+    modelId: String(payload.model_artifact_id ?? 'legacy'),
+    inputHash: String(payload.input_sha256 ?? 'Not supplied'),
+    outputHash: String(payload.output_sha256 ?? 'Not supplied'),
+    configHash: String(payload.configuration_sha256 ?? 'Not supplied'),
+    nonce: String(payload.nonce ?? 'Not supplied'),
+    sequenceNumber: 0,
+    digitalSignature: String(evidence.signature ?? 'Not supplied'),
+    verificationStatus: evidence.schema_version === 'provenance-record-v1' ? 'SIGNED' : 'LEGACY_METADATA_ONLY',
+    modelName: payload.model_artifact_id ? `Artifact ${String(payload.model_artifact_id)}` : 'Legacy metadata-only',
+    prediction: { label: evidence.schema_version === 'provenance-record-v1' ? 'Actual tensor output' : 'No prediction', confidence: null },
     inputMetadata: {
-      filename: String(record.metadata.input_filename ?? 'Not supplied'),
-      dimensions: 'Not supplied',
+      filename: inputs.length ? 'Canonical tensor input' : 'Not supplied',
+      dimensions: inputs.map((v) => isRecord(v) ? `${String(v.id)}: ${JSON.stringify(v.inputs)}` : '').filter(Boolean).join('; ') || 'Not supplied',
       sizeKb: 0,
-      preprocessingConfig: String(record.metadata.preprocessing ?? 'Not supplied'),
+      preprocessingConfig: JSON.stringify(config),
     },
-  }));
+    evidence,
+    predictionOutput: outputs.length ? outputs : undefined,
+  });
+  });
 }
 
-export async function runInference(_payload: {
-  modelId: string;
-  imageOrVectorName: string;
-  config: string
-}): Promise<InferenceRecord> {
-  throw new Error(
-    'Inference execution is not configured. Create a provenance record with verified metadata instead.'
-  );
+export interface ProvenanceInferenceRequest {
+  dataset_id: string;
+  model_artifact_id: string;
+  architecture?: 'linear-f32-v1';
+  vectors: Array<{ id: string; inputs: Record<string, { dtype: string; shape: number[]; values: Array<number | boolean> }> }>;
+  preprocessing?: Record<string, unknown>;
+  inference_config?: Record<string, unknown>;
+}
+
+export async function runInference(payload: ProvenanceInferenceRequest): Promise<Record<string, unknown>> {
+  const challengeResponse = await apiFetch(`${getApiBaseUrl()}/provenance/challenges`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  if (!challengeResponse.ok) throw await readApiError(challengeResponse, 'Could not obtain a provenance nonce challenge');
+  const challenge = await challengeResponse.json() as { nonce_challenge: string };
+  const response = await apiFetch(`${getApiBaseUrl()}/provenance/infer`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, nonce_challenge: challenge.nonce_challenge }),
+  });
+  if (!response.ok) throw await readApiError(response, 'Inference provenance could not be completed');
+  return response.json();
+}
+
+export async function getInferenceChecks(recordId: string): Promise<Array<{
+  id: string; created_at: string; outcome: string; result: Record<string, unknown>;
+}>> {
+  const response = await apiFetch(`${getApiBaseUrl()}/provenance/${encodeURIComponent(recordId)}/checks`);
+  if (!response.ok) throw await readApiError(response, 'Could not load provenance verification history');
+  return response.json();
+}
+
+export async function verifyInferenceProvenance(recordId: string): Promise<Record<string, unknown>> {
+  const response = await apiFetch(`${getApiBaseUrl()}/provenance/${encodeURIComponent(recordId)}/verify`, {
+    method: 'POST',
+  });
+  if (!response.ok) throw await readApiError(response, 'Could not verify provenance');
+  return response.json();
 }
 
 // ==========================================
 // DISTRIBUTION SHIFT
 // ==========================================
 
-export async function getDistributionShift(): Promise<DistributionShift> {
-  const response = await apiFetch(`${getApiBaseUrl()}/distribution-comparisons`);
-  if (!response.ok) throw await readApiError(response, 'Could not load distribution comparisons');
-  const records = await response.json() as Array<{
-    id: string;
-    reference_dataset_id: string;
-    comparison_dataset_id: string;
-    metrics: Record<string, { kind: string; psi?: number; distribution_delta?: number; missing_delta: number }>;
+export interface DistributionComparisonRecord {
+  id: string;
+  referenceDatasetId: string;
+  comparisonDatasetId: string;
+  createdAt: string | null;
+  metrics: Record<string, {
+    kind: string;
+    psi?: number;
+    distribution_delta?: number;
+    missing_delta?: number | null;
   }>;
-  // Backend returns array of comparisons; use the first (most recent) record.
-  // If multiple comparisons exist, the UI could be extended to allow selection.
-  const record = records[0];
+}
+
+export async function getDistributionComparisonHistory(
+  options: { skip?: number; limit?: number } = {}
+): Promise<DistributionComparisonRecord[]> {
+  const query = new URLSearchParams();
+  query.set('skip', String(options.skip ?? 0));
+  query.set('limit', String(options.limit ?? 20));
+  const response = await apiFetch(`${getApiBaseUrl()}/distribution-comparisons?${query.toString()}`);
+  if (!response.ok) throw await readApiError(response, 'Could not load distribution comparisons');
+  const raw: unknown = await response.json();
+  if (!Array.isArray(raw)) throw new Error('Invalid distribution comparison history response');
+  return raw.map((record, index) => {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      throw new Error(`Comparison history entry ${index + 1} is malformed.`);
+    }
+    const item = record as Record<string, unknown>;
+    if (typeof item.id !== 'string' || typeof item.reference_dataset_id !== 'string'
+      || typeof item.comparison_dataset_id !== 'string' || !item.metrics
+      || typeof item.metrics !== 'object' || Array.isArray(item.metrics)) {
+      throw new Error(`Comparison history entry ${index + 1} has invalid identifiers or metrics.`);
+    }
+    const metrics: DistributionComparisonRecord['metrics'] = {};
+    for (const [featureName, value] of Object.entries(item.metrics)) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`Comparison history metric "${featureName}" is malformed.`);
+      }
+      const metric = value as Record<string, unknown>;
+      const kind = metric.kind;
+      if (kind !== 'numeric' && kind !== 'categorical') {
+        throw new Error(`Comparison history metric "${featureName}" uses an unsupported metric type.`);
+      }
+      const score = kind === 'numeric' ? metric.psi : metric.distribution_delta;
+      if (typeof score !== 'number' || !Number.isFinite(score)) {
+        throw new Error(`Comparison history metric "${featureName}" has an unsupported value.`);
+      }
+      const missingDelta = metric.missing_delta;
+      if (missingDelta !== undefined && missingDelta !== null
+        && (typeof missingDelta !== 'number' || !Number.isFinite(missingDelta))) {
+        throw new Error(`Comparison history missing-value metric "${featureName}" is invalid.`);
+      }
+      metrics[featureName] = {
+        kind,
+        ...(kind === 'numeric' ? { psi: score } : { distribution_delta: score }),
+        missing_delta: missingDelta ?? null,
+      };
+    }
+    return {
+      id: item.id,
+      referenceDatasetId: item.reference_dataset_id,
+      comparisonDatasetId: item.comparison_dataset_id,
+      createdAt: typeof item.created_at === 'string' ? item.created_at : null,
+      metrics,
+    };
+  });
+}
+
+export function mapDistributionComparisonRecord(record: DistributionComparisonRecord): DistributionShift {
   if (!record) throw new Error('No persisted distribution comparison is available yet.');
   const featureShifts = Object.entries(record.metrics).map(([featureName, metric]) => {
     const driftScore = metric.kind === 'numeric' ? metric.psi : metric.distribution_delta;
-    if (typeof driftScore !== 'number' || !Number.isFinite(driftScore)) return null;
+    if (typeof driftScore !== 'number' || !Number.isFinite(driftScore)) {
+      throw new Error(`Comparison metric "${featureName}" is invalid.`);
+    }
     return {
       featureName,
       driftScore,
       metricKind: metric.kind === 'numeric' ? 'PSI' as const : 'Distribution delta' as const,
-      threshold: metric.kind === 'numeric' ? 0.2 : 0.1,
-      status: driftScore >= (metric.kind === 'numeric' ? 0.2 : 0.1) ? 'Shift Detected' as const : 'Nominal' as const,
+      threshold: null,
+      status: 'Recorded' as const,
     };
-  }).filter((item): item is NonNullable<typeof item> => item !== null);
+  });
   const numericPsi = featureShifts.filter((item) => item.metricKind === 'PSI');
   const psiScore = numericPsi.length
     ? numericPsi.reduce((sum, item) => sum + item.driftScore, 0) / numericPsi.length
     : null;
   return {
     id: record.id,
-    referenceDatasetId: record.reference_dataset_id,
-    currentDatasetId: record.comparison_dataset_id,
-    overallShiftDetected: featureShifts.some((item) => item.status === 'Shift Detected'),
-    shiftLevel: featureShifts.some((item) => item.status === 'Shift Detected')
-      ? 'Review Required'
-      : featureShifts.length
-        ? 'No Significant Shift'
-        : 'Potential Shift',
+    referenceDatasetId: record.referenceDatasetId,
+    currentDatasetId: record.comparisonDatasetId,
+    overallShiftDetected: null,
+    shiftLevel: featureShifts.length ? 'Metrics recorded' : 'No metrics available',
     psiScore,
     wassersteinDistance: null,
     oodRate: null,
     classBalanceShift: [],
     featureShifts,
   };
+}
+
+export async function getDistributionShift(): Promise<DistributionShift> {
+  const [record] = await getDistributionComparisonHistory({ limit: 1 });
+  if (!record) throw new Error('No persisted distribution comparison is available yet.');
+  return mapDistributionComparisonRecord(record);
 }
 
 // ==========================================
@@ -2254,7 +2354,7 @@ export async function getActivities(): Promise<Activity[]> {
     type: String(event.eventType ?? 'activity'),
     title: String(event.eventType ?? 'Activity').replaceAll('_', ' '),
     description: `${String(event.outcome ?? 'recorded')}${event.datasetId ? ` · dataset ${event.datasetId}` : ''}`,
-    timestamp: event.createdAt ? new Date(String(event.createdAt)).toLocaleString() : 'Timestamp unavailable',
+    timestamp: event.createdAt ? String(event.createdAt) : '',
     targetId: event.datasetId ? String(event.datasetId) : undefined,
   }));
 }

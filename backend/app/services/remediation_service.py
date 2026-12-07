@@ -124,6 +124,76 @@ def _source_state(dataset: models.Dataset) -> tuple[Path, str, pd.DataFrame]:
     return source_path, source_hash, _read_source(dataset, source_path)
 
 
+def _repair_source_state(
+    *, db: Session, dataset: models.Dataset, source_operation_id: str | None
+) -> tuple[Path, str, pd.DataFrame, list[dict[str, Any]]]:
+    """Resolve an explicitly selected, verified artifact without trusting client paths."""
+    if source_operation_id is None:
+        source_path, source_hash, frame = _source_state(dataset)
+        return source_path, source_hash, frame, _active_split_constraints(dataset, source_hash)
+
+    source_record = (
+        db.query(models.RepairRecord)
+        .join(models.Dataset, models.Dataset.id == models.RepairRecord.dataset_id)
+        .filter(
+            models.RepairRecord.id == source_operation_id,
+            models.RepairRecord.dataset_id == dataset.id,
+            models.Dataset.owner_user_id == dataset.owner_user_id,
+            models.RepairRecord.operation_type == "consolidated_remediation",
+            models.RepairRecord.status == "completed",
+        )
+        .first()
+    )
+    if source_record is None:
+        # Do not disclose whether an inaccessible artifact exists.
+        raise _http_error(status.HTTP_404_NOT_FOUND, "Verified repair artifact not found")
+    metadata = source_record.operation_metadata
+    if not isinstance(metadata, dict) or not isinstance(source_record.output_filename, str):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact lineage is unavailable")
+    filename = source_record.output_filename
+    if Path(filename).name != filename:
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact identity is invalid")
+    root = PROCESSED_DIR.resolve()
+    path = (root / filename).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact path is invalid") from None
+    if not path.is_file():
+        raise _http_error(status.HTTP_404_NOT_FOUND, "Repair artifact file is unavailable")
+    expected_hash = source_record.output_file_sha256
+    actual_hash = compute_file_sha256(path)
+    if not expected_hash or not hmac.compare_digest(actual_hash, expected_hash):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact content hash validation failed")
+    verification = metadata.get("verification")
+    if not isinstance(verification, dict) or verification.get("all_checks_passed") is not True:
+        raise _http_error(status.HTTP_409_CONFLICT, "Only fully verified repair outputs can continue")
+    try:
+        frame = pd.read_csv(path, dtype=str) if path.suffix.lower() == ".csv" else pd.read_excel(path, dtype=str)
+    except Exception as exc:
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact could not be read") from exc
+    lineage = metadata.get("artifact_lineage")
+    if isinstance(lineage, dict) and (
+        lineage.get("output_sha256") != expected_hash
+        or lineage.get("parent_sha256") != source_record.input_file_sha256
+    ):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact lineage hash binding is invalid")
+    # Older successful outputs predate hash-bound lineage. They may be explicitly
+    # selected as data sources, but cannot carry forward unproven constraints.
+    constraints = lineage.get("active_constraints", []) if isinstance(lineage, dict) else []
+    if not isinstance(constraints, list):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact constraint lineage is invalid")
+    for item in constraints:
+        if (
+            not isinstance(item, dict)
+            or item.get("content_sha256") != expected_hash
+            or not isinstance(item.get("configuration"), dict)
+            or item["configuration"].get("kind") not in {"group_aware", "chronological"}
+        ):
+            raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact constraints are not hash-bound")
+    return path, actual_hash, frame, constraints
+
+
 def _normalize_rows(value: Any, *, label: str, row_count: int) -> list[int]:
     if not isinstance(value, list) or not value:
         raise ValueError(f"{label} must contain row positions")
@@ -716,6 +786,32 @@ def _analysis_configuration_snapshot(
     }
 
 
+def _active_split_constraints(
+    dataset: models.Dataset, source_hash: str
+) -> list[dict[str, Any]]:
+    profile = dataset.profile if isinstance(dataset.profile, dict) else {}
+    stored = profile.get("active_split_constraints", [])
+    if not isinstance(stored, list):
+        return []
+    constraints: list[dict[str, Any]] = []
+    for entry in stored:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("source_file_sha256") != source_hash:
+            raise _http_error(
+                status.HTTP_409_CONFLICT,
+                "The source changed after split constraints were established; review the dataset before repairing it.",
+            )
+        config = entry.get("configuration")
+        if (
+            isinstance(config, dict)
+            and config.get("kind") in {"group_aware", "chronological"}
+            and isinstance(config.get("split_column"), str)
+        ):
+            constraints.append(dict(config))
+    return constraints
+
+
 def _post_remediation_detector_results(
     frame: pd.DataFrame,
     analysis_configuration: dict[str, Any],
@@ -1095,6 +1191,63 @@ def _choose_group_test_entities(
     }
 
 
+def _assign_groups_at_chronological_cutoff(
+    frame: pd.DataFrame,
+    *,
+    entity_columns: list[str],
+    time_column: str,
+    cutoff_value: str,
+    train_label: str,
+    test_label: str,
+) -> tuple[dict[int, str], set[str], dict[str, Any]]:
+    """Assign whole entities by chronology or reject an unsatisfiable cutoff."""
+    if any(column not in frame.columns for column in [*entity_columns, time_column]):
+        raise ValueError("Joint group/chronological split columns are unavailable")
+    if any(frame[column].isna().any() for column in entity_columns):
+        raise ValueError("Joint group/chronological split requires complete entity keys")
+    if any(not _text(value) for column in entity_columns for value in frame[column].tolist()):
+        raise ValueError("Joint group/chronological split requires non-empty entity keys")
+    parsed = parse_datetime_series(frame[time_column]).dt.tz_convert(None)
+    if parsed.isna().any():
+        raise ValueError("Joint group/chronological split requires valid timestamps on every row")
+    try:
+        cutoff = pd.to_datetime(cutoff_value, errors="raise", utc=True).tz_convert(None)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Joint group/chronological split cutoff is invalid") from exc
+
+    keys = [
+        _canonical_json([_text(frame[column].iloc[position]) for column in entity_columns])
+        for position in range(len(frame))
+    ]
+    assignments: dict[int, str] = {}
+    test_groups: set[str] = set()
+    group_sides: dict[str, bool] = {}
+    for position, key in enumerate(keys):
+        is_test = bool(parsed.iloc[position] > cutoff)
+        previous = group_sides.setdefault(key, is_test)
+        if previous != is_test:
+            raise ValueError(
+                "No feasible joint split: at least one entity has rows on both sides "
+                "of the chronological cutoff. Choose a compatible cutoff or explicitly "
+                "exclude/quarantine the affected records."
+            )
+        assignments[position] = test_label if is_test else train_label
+        if is_test:
+            test_groups.add(key)
+    test_rows = sum(value == test_label for value in assignments.values())
+    if test_rows == 0 or test_rows == len(frame):
+        raise ValueError("The chronological cutoff must leave rows in both partitions")
+    return assignments, test_groups, {
+        "algorithm": "chronological_cutoff_with_group_isolation_v1",
+        "entity_group_count": len(group_sides),
+        "test_group_count": len(test_groups),
+        "test_row_count": test_rows,
+        "actual_test_row_ratio": test_rows / max(1, len(frame)),
+        "entity_columns": entity_columns,
+        "group_assignment": "entities remain wholly on one chronological side",
+    }
+
+
 def _build_plan(
     *,
     db: Session,
@@ -1102,12 +1255,22 @@ def _build_plan(
     source_hash: str,
     frame: pd.DataFrame,
     actions: list[RemediationActionRequest],
+    inherited_constraints: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     analysis_configuration = _analysis_configuration_snapshot(dataset, frame)
     row_removals: dict[int, list[str]] = {}
     quarantine_positions: set[int] = set()
     split_updates: dict[str, dict[int, str]] = {}
-    split_configurations: list[dict[str, Any]] = []
+    split_configurations = (
+        [
+            dict(item.get("configuration", item))
+            for item in inherited_constraints
+            if isinstance(item, dict)
+            and isinstance(item.get("configuration", item), dict)
+        ]
+        if inherited_constraints is not None
+        else _active_split_constraints(dataset, source_hash)
+    )
     duplicate_group_constraints: list[dict[str, Any]] = []
     contamination_constraints: list[dict[str, Any]] = []
     excluded_columns: set[str] = set()
@@ -1403,14 +1566,47 @@ def _build_plan(
                         raise ValueError(
                             "Chronological split rebuilding is unavailable while any timestamp is invalid or missing"
                         )
-                    updates = {
-                        int(position): (
-                            action.train_label.strip()
-                            if value <= cutoff
-                            else action.test_label.strip()
+                    active_group = next(
+                        (
+                            item
+                            for item in split_configurations
+                            if item.get("kind") == "group_aware"
+                            and item.get("split_column") == split_column
+                        ),
+                        None,
+                    )
+                    if active_group:
+                        entity_columns = active_group.get("entity_columns")
+                        if not isinstance(entity_columns, list):
+                            entity_column = active_group.get("entity_column")
+                            entity_columns = [entity_column] if isinstance(entity_column, str) else []
+                        if (
+                            _normalize_partition(active_group.get("train_label"))
+                            != _normalize_partition(action.train_label)
+                            or _normalize_partition(active_group.get("test_label"))
+                            != _normalize_partition(action.test_label)
+                        ):
+                            raise ValueError(
+                                "The new chronological repair conflicts with the active group-split labels."
+                            )
+                        updates, _, _ = _assign_groups_at_chronological_cutoff(
+                            frame,
+                            entity_columns=entity_columns,
+                            time_column=time_column,
+                            cutoff_value=action.cutoff,
+                            train_label=action.train_label.strip(),
+                            test_label=action.test_label.strip(),
                         )
-                        for position, value in enumerate(parsed_time)
-                    }
+                        active_group["joint_chronological_constraint"] = True
+                    else:
+                        updates = {
+                            int(position): (
+                                action.train_label.strip()
+                                if value <= cutoff
+                                else action.test_label.strip()
+                            )
+                            for position, value in enumerate(parsed_time)
+                        }
                     labels = set(updates.values())
                     if len(labels) != 2:
                         raise ValueError("The cutoff must create non-empty train and test partitions")
@@ -1437,6 +1633,7 @@ def _build_plan(
                                 "cutoff": cutoff.isoformat(),
                                 "train_label": action.train_label.strip(),
                                 "test_label": action.test_label.strip(),
+                                "joint_chronological_constraint": bool(active_group),
                                 "finding_ids": [str(finding.id)],
                             }
                         )
@@ -1546,12 +1743,6 @@ def _build_plan(
         # Multiple independent split columns are permitted. Each column is
         # rewritten independently; conflict checks below handle repeated ones.
         pass
-    split_columns = [item.get("split_column") for item in split_configurations]
-    if len(set(split_columns)) != len(split_columns):
-        raise _http_error(
-            status.HTTP_409_CONFLICT,
-            "More than one action changes the same split column; create a single compatible split plan",
-        )
     for split_column, assignments in split_updates.items():
         if any(position in assignments for position in row_removals):
             # Removing a row that would otherwise be reassigned is not
@@ -1616,40 +1807,127 @@ def _build_plan(
                 status.HTTP_409_CONFLICT,
                 "At least two distinct entities are required to create a group-aware split",
             )
-        test_entities, balance_summary = _choose_group_test_entities(
-            frame,
-            entity_columns=entity_columns,
-            target_column=action.target_column,
-            test_ratio=action.test_ratio,
-            random_seed=action.random_seed,
+        chronological = next(
+            (
+                item
+                for item in split_configurations
+                if item.get("kind") == "chronological"
+                and item.get("split_column") == split_column
+            ),
+            None,
         )
-        updates = {
-            int(position): (
-                action.test_label.strip()
-                if row_entity_keys[position] in test_entities
-                else action.train_label.strip()
+        if chronological:
+            if (
+                _normalize_partition(action.train_label)
+                != _normalize_partition(chronological.get("train_label"))
+                or _normalize_partition(action.test_label)
+                != _normalize_partition(chronological.get("test_label"))
+            ):
+                raise _http_error(
+                    status.HTTP_409_CONFLICT,
+                    "Group-aware and chronological actions on one split column must use matching train/test labels",
+                )
+            try:
+                updates, test_entities, balance_summary = _assign_groups_at_chronological_cutoff(
+                    frame,
+                    entity_columns=entity_columns,
+                    time_column=str(chronological.get("time_column")),
+                    cutoff_value=str(chronological.get("cutoff")),
+                    train_label=action.train_label.strip(),
+                    test_label=action.test_label.strip(),
+                )
+            except (TypeError, ValueError) as exc:
+                raise _http_error(status.HTTP_409_CONFLICT, str(exc)) from exc
+            balance_summary["requested_test_ratio"] = action.test_ratio
+            balance_summary["random_seed"] = action.random_seed
+            balance_summary["ratio_is_best_effort"] = True
+            balance_summary["joint_chronological_constraint"] = True
+        else:
+            test_entities, balance_summary = _choose_group_test_entities(
+                frame,
+                entity_columns=entity_columns,
+                target_column=action.target_column,
+                test_ratio=action.test_ratio,
+                random_seed=action.random_seed,
             )
-            for position in range(len(frame))
-        }
-        split_updates.setdefault(split_column, {}).update(updates)
-        split_configurations.append(
-            {
-                "kind": "group_aware",
-                "entity_column": entity_columns[0] if len(entity_columns) == 1 else None,
-                "entity_columns": entity_columns,
-                "split_column": split_column,
-                "test_ratio": action.test_ratio,
-                "random_seed": action.random_seed,
-                "train_label": action.train_label.strip(),
-                "test_label": action.test_label.strip(),
-                **balance_summary,
-                "finding_ids": result["applied_finding_ids"],
+            updates = {
+                int(position): (
+                    action.test_label.strip()
+                    if row_entity_keys[position] in test_entities
+                    else action.train_label.strip()
+                )
+                for position in range(len(frame))
             }
+        existing_updates = split_updates.get(split_column, {})
+        if existing_updates and any(
+            _normalize_partition(existing_updates.get(position))
+            != _normalize_partition(label)
+            for position, label in updates.items()
+        ):
+            raise _http_error(
+                status.HTTP_409_CONFLICT,
+                "Joint split constraints produced conflicting partition assignments",
+            )
+        split_updates.setdefault(split_column, {}).update(updates)
+        group_configuration = next(
+            (
+                item for item in split_configurations
+                if item.get("kind") == "group_aware"
+                and item.get("split_column") == split_column
+            ),
+            None,
         )
+        if group_configuration is not None:
+            previous_columns = group_configuration.get("entity_columns")
+            if not isinstance(previous_columns, list):
+                previous_columns = [group_configuration.get("entity_column")]
+            if (
+                previous_columns != entity_columns
+                or _normalize_partition(group_configuration.get("train_label"))
+                != _normalize_partition(action.train_label)
+                or _normalize_partition(group_configuration.get("test_label"))
+                != _normalize_partition(action.test_label)
+            ):
+                raise _http_error(
+                    status.HTTP_409_CONFLICT,
+                    "The new group repair conflicts with the active entity or partition-label constraint.",
+                )
+            group_configuration.update(balance_summary)
+            group_configuration["joint_chronological_constraint"] = bool(chronological)
+            group_configuration["finding_ids"] = sorted(
+                set(group_configuration.get("finding_ids", []))
+                | set(result["applied_finding_ids"])
+            )
+        else:
+            split_configurations.append(
+                {
+                    "kind": "group_aware",
+                    "entity_column": entity_columns[0] if len(entity_columns) == 1 else None,
+                    "entity_columns": entity_columns,
+                    "split_column": split_column,
+                    "test_ratio": action.test_ratio,
+                    "random_seed": action.random_seed,
+                    "train_label": action.train_label.strip(),
+                    "test_label": action.test_label.strip(),
+                    "joint_chronological_constraint": bool(chronological),
+                    **balance_summary,
+                    "finding_ids": result["applied_finding_ids"],
+                }
+            )
 
-    if len(split_configurations) > 1 and len(
-        {item["split_column"] for item in split_configurations}
-    ) != len(split_configurations):
+    configs_by_column: dict[str, list[dict[str, Any]]] = {}
+    for item in split_configurations:
+        configs_by_column.setdefault(str(item.get("split_column")), []).append(item)
+    for configs in configs_by_column.values():
+        if len(configs) <= 1:
+            continue
+        kinds = {item.get("kind") for item in configs}
+        if (
+            len(configs) == 2
+            and kinds == {"group_aware", "chronological"}
+            and any(item.get("joint_chronological_constraint") for item in configs)
+        ):
+            continue
         raise _http_error(
             status.HTTP_409_CONFLICT,
             "The plan contains incompatible split changes for the same column",
@@ -2009,6 +2287,7 @@ def _response_for_plan(record: models.RepairRecord) -> dict[str, Any]:
         "original_file_sha256": record.input_file_sha256,
         "output_file_sha256": record.output_file_sha256,
         "output_filename": record.output_filename,
+        "source_operation_id": metadata.get("source_operation_id"),
         "plan": public_plan,
     }
 
@@ -2018,25 +2297,31 @@ def preview_remediation_plan(
     dataset: models.Dataset,
     actions: list[RemediationActionRequest],
     db: Session,
+    source_operation_id: str | None = None,
 ) -> dict[str, Any]:
     if dataset.format.upper() not in {"CSV", "XLSX"}:
         raise _http_error(
             status.HTTP_400_BAD_REQUEST,
             "Consolidated remediation supports tabular CSV and XLSX datasets only",
         )
-    _, source_hash, frame = _source_state(dataset)
+    source_path, source_hash, frame, inherited_constraints = _repair_source_state(
+        db=db, dataset=dataset, source_operation_id=source_operation_id
+    )
     plan = _build_plan(
         db=db,
         dataset=dataset,
         source_hash=source_hash,
         frame=frame,
         actions=actions,
+        inherited_constraints=inherited_constraints,
     )
     record_id = str(uuid.uuid4())
     metadata = {
         **plan,
         "plan_id": record_id,
-        "source_storage_filename": dataset.storage_filename,
+        "source_operation_id": source_operation_id,
+        "source_storage_filename": source_path.name,
+        "source_artifact_sha256": source_hash,
         "final_output_filename": f"{record_id}-final.csv",
         "repair_report_filename": f"{record_id}-repair-report.csv",
         "manifest_filename": f"{record_id}-manifest.json",
@@ -3180,7 +3465,11 @@ def execute_remediation_plan(
         raise _http_error(status.HTTP_409_CONFLICT, "This remediation plan is no longer executable")
 
     try:
-        source_path, source_hash, frame = _source_state(dataset)
+        source_path, source_hash, frame, inherited_constraints = _repair_source_state(
+            db=db,
+            dataset=dataset,
+            source_operation_id=plan.get("source_operation_id"),
+        )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_409_CONFLICT:
             record.status = "stale"
@@ -3202,6 +3491,7 @@ def execute_remediation_plan(
             source_hash=source_hash,
             frame=frame,
             actions=action_requests,
+            inherited_constraints=inherited_constraints,
         )
     except HTTPException:
         record.status = "stale"
@@ -3576,7 +3866,49 @@ def execute_remediation_plan(
             "quarantined_row_count": len(plan.get("quarantine_source_row_positions", [])),
             "completed_at": datetime.now(timezone.utc).isoformat(),
             "final_status": result_status,
+            "artifact_lineage": {
+                "parent_operation_id": plan.get("source_operation_id"),
+                "parent_sha256": source_hash,
+                "output_sha256": final_hash,
+                "active_constraints": (
+                    [
+                        {
+                            "content_sha256": final_hash,
+                            "configuration": config,
+                        }
+                        for config in plan.get("split_configurations", [])
+                        if verification.get("all_checks_passed") is True
+                        and config.get("kind") in {"group_aware", "chronological"}
+                    ]
+                    if verification.get("all_checks_passed") is True
+                    else []
+                ),
+            },
         }
+        if (
+            verification["all_checks_passed"]
+            and plan.get("split_configurations")
+            and not plan.get("source_operation_id")
+        ):
+            check_by_kind = {
+                "group_aware": "entity_groups_separated",
+                "chronological": "chronological_order_verified",
+            }
+            checks = verification.get("checks", {})
+            active_constraints = []
+            for config in plan["split_configurations"]:
+                required_check = check_by_kind.get(config.get("kind"))
+                if required_check and checks.get(required_check) is True:
+                    active_constraints.append(
+                        {
+                            "source_file_sha256": source_hash,
+                            "configuration": config,
+                        }
+                    )
+            profile = dict(dataset.profile) if isinstance(dataset.profile, dict) else {}
+            profile["active_split_constraints"] = active_constraints
+            dataset.profile = profile
+            db.add(dataset)
         record.operation_type = "consolidated_remediation"
         record.status = "completed" if verification["all_checks_passed"] else "failed"
         record.output_filename = output_path.name

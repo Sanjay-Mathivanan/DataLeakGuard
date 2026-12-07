@@ -1,6 +1,30 @@
 # DataLeakGuard-CV Implementation Report
 
+## Phase 3 continuation — December 7, 2026
+
+Distribution Shift now selects actual persisted comparisons from bounded history, supports deterministic offset pagination, and labels stored PSI/categorical deltas as recorded measurements rather than applying unsupported fixed thresholds. Malformed metrics are surfaced, not silently replaced. Existing model, prediction/provenance, evaluation, report, impact and account worktree changes were preserved.
+
+Validation: backend **468 passed, 25 skipped** at the full-suite checkpoint; four focused follow-up regressions passed. `npm run lint` and production build passed (2,296 modules). Frontend tests were not run due the known Node `uv_os_get_passwd` / `ENOMEM` initialization blocker. The prior distribution-history HTTP 500 was not reproduced, so its cause remains unknown. No dependencies or migrations changed. Manual visual and deployment validation remain outstanding; see the dated Phase 3 update.
+
+**December 3, 2026:** Feature-page UI follow-up: added profiling meters, finding severity bars, generated split distribution, a keyboard-operable upload chooser, guided model and provenance workflows, report search labeling, and account section links. No backend changes.
+
+**UI/UX refresh, December 3, 2026:** Reworked the authenticated shell, grouped/collapsible navigation, dashboard hierarchy, mobile navigation, account forms, and global visual tokens. Summary values remain backend-derived. Frontend tests: **115 passed**; TypeScript check and production build passed. A Playwright browser check with test-only mocked API responses passed at 1440, 1024, 768, and 390px, including mobile navigation and desktop sidebar collapse. No backend-integrated browser test was run.
+
+**Database safety improvement, December 3, 2026:** Removed the implicit
+`sqlite:///./test.db` application setting. Startup now fails with an actionable
+configuration error unless `DATABASE_URL` is explicitly set. The development
+example uses `dataleakguard_dev.sqlite`; backend tests continue to require the
+separate in-memory `DLCV_TEST_DATABASE_URL` guard, per-test temporary database
+fixtures, and E2E temporary database/vault. Focused validation: **15 passed,
+2 deselected, 0 failed**; an intentional missing-test-URL bootstrap exited 4
+with the expected fail-closed error. No migration or database connection to
+`backend/test.db` was performed. The historical writer/cause remains unknown;
+the change prevents the identified implicit-default risk going forward, not
+the historical anomaly.
+
 **Step 8, December 2, 2026 — Docker-backed implementation verified on the stated development host.** Registration and byte checks are connected to a pinned restricted worker for actual registered-model inference; persisted golden vectors, approved fingerprints, behavioral verification, drift and frontend history are implemented. Runtime formats remain intentionally constrained. See the latest [implementation, contracts, evidence and deployment limitations](STEP_8_MODEL_INTEGRITY.md); subsequent dated sections supersede earlier partial-status claims.
+
+**Inference Provenance addendum, December 3, 2026:** Signed actual inference, Ed25519 evidence verification, one-time request-bound nonce challenges, and append-only verification history were added using the existing Docker worker and `AuditEvent`/`ProvenanceRecord` stores. Signing is disabled by default; a production KMS provider is not implemented. Focused provenance tests passed **14/14**, including actual Docker ONNX, PyTorch `linear-f32-v1`, and TorchScript inference; frontend **115/115**, TypeScript, and production build passed. Full backend regression and browser E2E were not run. Database isolation remains unresolved because `backend/test.db` changed across test runs; do not claim that database remained untouched or run further backend tests until the cause is understood. See the dated section in `STEP_8_MODEL_INTEGRITY.md`.
 
 ## Scope
 
@@ -1760,3 +1784,27 @@ Worker control is verified before model execution: immutable image ID; Linux/cgr
 Current results, 2026-12-02: complete backend **454 passed, 0 failed, 1 skipped** (348 warnings; skip is Windows symlink limitation); complete frontend **113 passed, 0 failed, 0 skipped**; `npm run lint` (`tsc --noEmit`) passed; Vite production build passed (2,286 modules). Real Chromium with disposable backend/SQLite/vault passed **6 scenarios**: ONNX, PyTorch `.pt`, PyTorch `.pth`, TorchScript complete inference → approved golden set → approved fingerprint baseline → behavioral verification → drift → reload/history; incompatible input returns ERROR; unsupported extension is rejected. Actual uploaded artifacts were used, not mocked predictions.
 
 The tests configured disposable databases and temporary storage; however, the read-only before/after digest audit found one change in the already-dirty `backend/test.db` (13,749 database/storage files checked, no missing files). The cause is undetermined and the file was not restored or modified after detection. Existing DB preservation therefore cannot be certified; inspect before running further tests. No project vault/storage file changed in that comparison. Docker limits are effective on this verified WSL2 Docker Desktop host. Remaining constraints: deployment requires Linux Docker/cgroups v2/seccomp and the reviewed immutable image; Docker is not a kernel exploit boundary; concurrency semaphore is process-local; vector data/results remain in audit history without retention quotas; arbitrary PyTorch architectures, preprocessing and unsupported model signatures remain unavailable. Full details/API examples and exact setup are in `STEP_8_MODEL_INTEGRITY.md`.
+## Phase 2 data intelligence workspace — December 5, 2026
+
+The data workspace continuation updates dataset management/details, profiling and missingness summaries, findings master/detail, shared dataset navigation/actions, scan/result presentation, repair/history styling, chart axis semantics, timestamps, and generic column-role recommendations. Actual chart values use existing dataset profile and persisted finding aggregates. No dependencies were changed.
+
+Sequential repairs on the same dataset ID now retain verified group/chronological split configurations in the existing dataset profile JSON, scoped to the unchanged uploaded-source SHA-256. Subsequent split repairs enforce both constraints and return HTTP 409 when the joint cutoff is infeasible. The output remains a newly generated artifact based on the unchanged original upload; a downloaded artifact is not yet a supported input to the next repair operation, and re-uploaded child datasets do not inherit constraint lineage.
+
+Checks on December 5, 2026: sequential API regressions **3 passed** (both operation orders and infeasible cutoff); `npm run lint` passed; production build passed (2,296 modules). The frontend suite was not rerun because its known Node 26.13.1 `uv_os_get_passwd` / `ENOMEM` startup failure remains unchanged. No browser/visual testing was performed. Repository-wide documentation review is incomplete; manual visual review remains pending.
+
+Preservation disclosure: a prior continuation accidentally ran `Get-Content backend/test.db`, exposing file output in the tool log. No write by that command was reported. The protected file was locked when a metadata fingerprint was attempted; fingerprint and preservation are uncertified. Tests in this continuation used the enforced in-memory SQLite configuration and pytest-owned temporary storage only; the protected database was not inspected or used.
+
+### Phase 2 artifact-lineage completion — December 5, 2026
+
+The optional `source_operation_id` on remediation preview enables explicit chaining from a completed, verified repair artifact belonging to the same dataset. The server resolves the artifact through its `RepairRecord`, safe processed-storage root and stored output SHA-256; preview and execution are tied to that source. Additive operation metadata records parent operation/hash, output hash and verified active split constraints bound to the output. Original uploads and prior artifacts are not overwritten. Legacy artifacts without lineage may be selected explicitly but contribute no inherited constraint claims. Ordinary re-uploads are not automatically associated with existing artifacts.
+
+Focused disposable API regression: **4 passed, 20 deselected**. Coverage includes group-to-chronological use of actual prior output bytes, both split checks and output row/hash validation; an incompatible reverse sequence returns HTTP 409; cross-dataset source and modified-artifact rejection. `npm run lint` passed; production build passed to a temporary output directory. Frontend unit tests were not rerun due the unchanged Node `uv_os_get_passwd` / `ENOMEM` initialization blocker (no assertions ran). No browser or visual review was performed. No dependencies or schema migrations were added. The protected database was not accessed during this continuation; historical preservation remains uncertified after the previously disclosed accidental read. Full Markdown review and manual visual review remain pending.
+
+Final focused backend validation also ran the complete `backend/tests/test_remediation_plans.py`: **24 passed** with the explicit disposable in-memory bootstrap DB and pytest-owned temporary databases/storage.
+
+### Phase 2 final closure — December 5, 2026
+
+Fixed the duplicate-row regression fixture so it submits valid original bytes, then proves duplicate removal survives subsequent group-aware and chronological artifact operations. Assertions inspect actual downloaded output, both constraints, source/output hashes, and unchanged original/intermediate artifacts. Added stale-artifact-after-preview execution rejection coverage. Repair source selection now exposes older owner-scoped artifacts through bounded “Load older artifacts” pagination, with parent lineage labels where recorded; source changes invalidate the preview. No production backend changes or dependencies were needed. Three focused disposable tests passed. Frontend lint and production build passed after UI edits. Quarantine continuation regression and optional standalone quarantine/heatmap interfaces remain deferred. Database was not accessed during closure; historical preservation remains uncertified, and the previous accidental read disclosure is retained. Manual visual review pending.
+# Phase 3 frontend continuation — December 7, 2026
+
+Targeted improvements added model inventory search/format filtering, an independent Model Behavior evidence summary with expandable golden-set/fingerprint/history details, comma-separated structured tensor entry (with the existing advanced JSON path and validation), and per-input-set raw inference output presentation. No backend or security-boundary code changed. `npm run lint` passed; `npm run build -- --outDir C:\Users\sanja\AppData\Local\Temp\dataleakguard-phase3-ui-build-20261207` passed (2,296 modules). Frontend unit tests were not run because the known Node initialization failure occurs before assertions. Evaluation remains externally executed in the current deployment; no unsupported metrics were added. See `update.d/2026-12-07-phase-3-enterprise-product-completion.md` for scope, exact changed files, and remaining acceptance limits.

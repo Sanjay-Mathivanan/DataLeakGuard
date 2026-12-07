@@ -479,6 +479,7 @@ export interface RemediationPlanRecord {
   originalFileSha256: string | null;
   outputFileSha256: string | null;
   outputFilename: string | null;
+  sourceOperationId?: string | null;
   plan: RemediationPlanSummary;
   artifactHashes?: {
     dataset?: string;
@@ -594,7 +595,7 @@ export interface InferenceRecord {
   nonce: string;
   sequenceNumber: number;
   digitalSignature: string;
-  verificationStatus: 'Verified' | 'Tampered' | 'Replay Detected' | 'Metadata persisted';
+  verificationStatus: 'VERIFIED' | 'TAMPERED' | 'REPLAY_DETECTED' | 'NOT_VERIFIED' | 'LEGACY_METADATA_ONLY' | 'SIGNED' | 'Metadata persisted' | 'Verified' | 'Tampered' | 'Replay Detected';
   prediction: InferencePrediction;
   inputMetadata: {
     filename: string;
@@ -603,14 +604,16 @@ export interface InferenceRecord {
     preprocessingConfig: string;
   };
   tamperedFields?: string[];
+  evidence?: Record<string, unknown>;
+  predictionOutput?: unknown;
 }
 
 export interface DistributionShift {
   id: string;
   referenceDatasetId: string;
   currentDatasetId: string;
-  overallShiftDetected: boolean;
-  shiftLevel: 'No Significant Shift' | 'Potential Shift' | 'Review Required';
+  overallShiftDetected: boolean | null;
+  shiftLevel: 'No Significant Shift' | 'Potential Shift' | 'Review Required' | 'Metrics recorded' | 'No metrics available';
   psiScore: number | null; // Mean of persisted numeric-column PSI values, if available
   wassersteinDistance: number | null;
   oodRate: number | null; // percentage
@@ -623,8 +626,8 @@ export interface DistributionShift {
     featureName: string;
     driftScore: number;
     metricKind: 'PSI' | 'Distribution delta';
-    threshold: number;
-    status: 'Nominal' | 'Shift Detected' | 'Requires Review';
+    threshold: number | null;
+    status: 'Nominal' | 'Shift Detected' | 'Requires Review' | 'Recorded';
   }[];
 }
 
@@ -641,6 +644,8 @@ export interface ImpactAnalysis {
   modelName: string;
   taskType: string;
   metrics: MetricComparison[];
+  /** Raw values returned by the persisted impact-metrics API; no before/after inference. */
+  recordedMetrics?: Record<string, number>;
   evaluationInflationSummary: {
     accuracyDifference: number;
     f1Difference: number;

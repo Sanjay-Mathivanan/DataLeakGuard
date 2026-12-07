@@ -2,9 +2,79 @@ import csv
 import hashlib
 import io
 import json
+from datetime import datetime, timezone
 
 from app.db import models, session
 from app.utils.file_storage import ORIGINAL_DIR
+
+
+def test_distribution_comparison_history_is_empty_paginated_and_owner_scoped(client):
+    dataset = _upload_partitioned_dataset(client)
+    empty = client.get("/api/v1/distribution-comparisons")
+    assert empty.status_code == 200
+    assert empty.json() == []
+
+    db = session.TestingSessionLocal()
+    try:
+        owner = db.query(models.User).filter_by(email="test-owner@example.test").one()
+        foreign_owner = models.User(
+            email="comparison-history-private@example.test",
+            display_name="Private comparison owner",
+            password_hash="test-only",
+        )
+        db.add(foreign_owner)
+        db.flush()
+        rows = [
+            models.DistributionComparison(
+                id=f"comparison-{index}",
+                owner_user_id=owner.id,
+                reference_dataset_id=dataset["id"],
+                comparison_dataset_id=dataset["id"],
+                metrics_json={
+                    "measurement": {
+                        "kind": "numeric",
+                        "psi": float(index) / 10,
+                        "missing_delta": 0.0,
+                    }
+                },
+                created_at=datetime(2026, 1, index + 1, tzinfo=timezone.utc),
+            )
+            for index in range(3)
+        ]
+        rows.append(
+            models.DistributionComparison(
+                id="comparison-private",
+                owner_user_id=foreign_owner.id,
+                reference_dataset_id=dataset["id"],
+                comparison_dataset_id=dataset["id"],
+                metrics_json={
+                    "legacy_category": {
+                        "kind": "categorical",
+                        "distribution_delta": 0.25,
+                        "missing_delta": None,
+                    }
+                },
+                created_at=datetime(2026, 1, 4, tzinfo=timezone.utc),
+            )
+        )
+        db.add_all(rows)
+        db.commit()
+    finally:
+        db.close()
+
+    first_page = client.get("/api/v1/distribution-comparisons?limit=2&skip=0")
+    assert first_page.status_code == 200, first_page.text
+    assert [row["id"] for row in first_page.json()] == [
+        "comparison-2",
+        "comparison-1",
+    ]
+    assert first_page.json()[0]["metrics"]["measurement"]["psi"] == 0.2
+    second_page = client.get("/api/v1/distribution-comparisons?limit=2&skip=2")
+    assert second_page.status_code == 200, second_page.text
+    assert [row["id"] for row in second_page.json()] == ["comparison-0"]
+    assert all(row["id"] != "comparison-private" for row in first_page.json() + second_page.json())
+    assert client.get("/api/v1/distribution-comparisons?limit=0").status_code == 422
+    assert client.get("/api/v1/distribution-comparisons?skip=-1").status_code == 422
 
 
 def _upload_partitioned_dataset(client):
