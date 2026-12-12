@@ -1,5 +1,37 @@
 # DataLeakGuard-CV End-to-End Test Report
 
+## Original Phase 6 final acceptance closure — December 7, 2026
+
+This entry supersedes the earlier Phase 6A/6B Docker-unavailable attempt.
+The pinned worker image
+`sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597`
+was verified and reused. Final consolidated focused backend regression:
+**69 passed, 0 failed, 56 warnings**. It included actual Docker-backed
+linear/logistic fitting and evaluation, inference/signature paths, worker
+security and integrity regressions, external import validation, compatibility
+checks, and report/impact API tests. The linear synthetic case validated
+training-only standardization, held-out metrics, repeat-fit behavior,
+registered artifact identity/hash/owner and original-file preservation.
+The distinct worker behavior/provenance supplement passed **39 passed, 0
+failed, 48 warnings**; these non-overlapping selected runs total **108 passed,
+0 failed, 104 warnings**, including fingerprint/drift and signed-provenance
+compatibility.
+
+Warnings were existing SQLAlchemy/Pydantic/httpx deprecations, pandas'
+optional-pyarrow notice, Pydantic configuration/protected-namespace notices,
+and TorchScript JIT deprecations. None were suppressed. Frontend tests were
+not run because of the known `uv_os_get_passwd / ENOMEM` initialization
+blocker; TypeScript/build were not repeated because frontend production code
+was unchanged. Browser/visual acceptance remains owner-pending.
+
+## Phase 6A + 6B validation addendum — December 7, 2026
+
+**Closure attempt:** A single Docker check confirmed the configured engine is unavailable: `npipe:////./pipe/dockerDesktopLinuxEngine` is missing. No image was built and no actual isolated-worker evaluation, signature discovery, or training executed. The focused consolidated suite below was expanded to include existing model adapter, worker orchestration, behavior and provenance coverage: **45 passed, 24 skipped**. Skips include tests that require the Docker image/daemon; passing in-process adapter/metric tests are not Docker-backed evidence. No frontend production changes were made during this closure, so lint/build were not repeated. The previous paragraph's 7-test result is the prior continuation checkpoint, not this closure's total.
+
+Focused disposable backend suite for newly added evaluation metrics/output validation/comparison/training gate: **7 passed** with `DLCV_TEST_DATABASE_URL=sqlite:///:memory:`. Frontend TypeScript lint and production build completed successfully. The Docker daemon/pipe was unavailable; actual worker-backed signature discovery, dataset inference and controlled fitting were therefore **not executed**. Frontend tests were not run because of the known Node `uv_os_get_passwd` / `ENOMEM` initialization blocker. No browser testing or screenshots were performed. Worker image rebuild/review and operator enablement are prerequisites for controlled training. Full project Markdown review remains incomplete.
+
+This was focused unit coverage, not proof of actual inference/training, end-to-end artifact lineage, cross-owner repair rejection, hash-tamper behavior, model-signature runtime behavior, or the full Phase 6A/6B regression matrix. No full backend suite was rerun. `backend/test.db` was not accessed; historical preservation remains uncertified.
+
 ## Phase 3 validation — December 7, 2026
 
 Final integrated backend suite: **468 passed, 25 skipped** using `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` plus fixture-owned temporary DB/storage. Four focused follow-up regressions passed for quarantine chaining, cross-owner artifact source rejection, concurrent provenance nonce replay, and comparison-history paging/ownership. `npm run lint` and production build passed (2,296 modules transformed). Frontend `npm test` was not run because the known Node initialization blocker (`uv_os_get_passwd` / `ENOMEM`) prevents assertions. No browser/visual validation was performed.
@@ -1697,3 +1729,307 @@ Focused final command ran three disposable API tests: duplicate-row removal foll
 # Phase 3 frontend continuation — December 7, 2026
 
 `npm run lint` (`tsc --noEmit`): passed. `npm run build -- --outDir C:\Users\sanja\AppData\Local\Temp\dataleakguard-phase3-ui-build-20261207`: passed; 2,296 modules transformed. Frontend unit tests were not run due the known Node `uv_os_get_passwd` / `ENOMEM` initialization blocker; no assertions are claimed for the new tensor editor test. Backend tests were not repeated because no backend code changed. Browser/manual visual review was not performed. The historical Distribution Shift HTTP 500 remains unreproduced and unresolved. The earlier 468-pass/25-skip backend suite and four focused tests are prior-session results, not validation of this frontend continuation.
+
+
+## Phase 6A/6B Docker closure — December 7, 2026
+
+Docker was available from the Codex execution environment. The updated restricted worker image is pinned by immutable ID sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597 (tag dataleakguard-model-worker:phase6ab-20261207-r1). The image includes the minimal passwd/group identity fix required for UID 65532 training processes; the .dockerignore explicitly includes controlled_fit.py. Existing network-none, read-only-root, non-root UID/GID, dropped capabilities, no-new-privileges, cgroup-v2 CPU/memory/PID limits, no mounts, no Docker socket, and seccomp controls remain enforced. Training remains disabled by default and was enabled only in the disposable test process.
+
+Focused Docker-backed validation: ackend/tests/test_evaluation_worker_integration.py — 5 passed, 0 failed (15 dependency/deprecation warnings). Covered actual worker signature discovery/hash binding, dataset-wide classification and regression inference/metrics, bounded worker runs and prediction alignment, actual logistic training, held-out evaluation, repaired-source selection/lineage, retraining, artifact hash/preservation, and the default-closed training gate. The initially observed test failure was corrected: helper tuple unpacking and comparison now treats distinct source kinds/repair operation IDs as descriptive-only even when bytes match; the final focused pass passed. The worker image ID was independently inspected and matched the pinned ID.
+
+Not validated in this closure: actual isolated linear-regression estimator training; cross-owner/API security matrix and all legacy worker modes were not rerun as part of the focused pass; no claim is made for those. Earlier broad run recorded by the continuation had 73 passed and 1 failed assertion; the corrected focused integration suite is the final result for its scope. Docker-backed results are real worker executions, not mocked prediction evidence. No frontend code changed. Project-wide Markdown review remains incomplete. Historical database preservation remains uncertified.
+
+
+## Original Phase 6C/6D integration — December 7, 2026
+
+Implemented a versioned JSON external-evaluation import (`schema_version: 1.0`) with prediction-level and metrics-only modes. Import validation checks owned registered model/dataset, model and selected-source SHA-256, repair lineage, target/partition fields, exact prediction row alignment for prediction-level imports, metric values, bounded payload/sample counts, probability vectors, and metric consistency. Validation returns a canonical payload digest; confirmation revalidates and is stale-safe. A deterministic owner-scoped experiment identity rejects duplicate imports. Prediction-level metrics use the existing internal classification/regression metric functions and persist at most 100 aligned external diagnostic rows. Metrics-only results remain externally reported and never receive a locally executed/verified claim. No code or pickle input is accepted.
+
+Evaluation history retains imported and local evidence origins. Compatibility checks include evidence origin, model/hash, task/configuration, source identity and sample scope. Incompatible comparisons withhold deltas; compatible classification differences expose percentage points and regression metrics identify lower-is-better directions. No causal leakage or universal impact conclusion is asserted. Reports snapshot available evaluation references, hashes, metrics, training summaries and compatibility; report generation itself does not execute inference. Impact Analysis exposes actual evaluation references separately from operational counts.
+
+The Model Evaluation workspace now includes an account/dataset-scoped overview, history search/status filters, JSON guide/file/paste validation and confirmed import, evidence-origin preview, class-labelled confusion-matrix context, per-class metric table, stored regression actual/predicted and residual plots, and compatibility-limited comparisons. Existing theme, routes and application shell are preserved. Training remains the preceding allowlisted isolated-worker scope (logistic/linear fit only when explicitly enabled); arbitrary model retraining, unsupported modalities, ROC/AUC curves, full population matching for metrics-only imports, generated splits, and comprehensive evaluation pagination remain unsupported.
+
+Validation on synthetic fixtures: `tests/test_external_evaluation_import.py`, `tests/test_evaluation_execution.py`, and `tests/test_evaluation_worker_integration.py` — 15 passed, 0 failed, 18 warnings; the worker integration subset used the previously pinned Docker image and disposable in-memory DB. TypeScript `npx tsc --noEmit` passed and the Vite production build passed to a temporary directory. Frontend test assertions were not executed (known Node `uv_os_get_passwd / ENOMEM` initialization limitation); no browser testing was performed. This is not full Phase 6 acceptance: the complete required import/security/frontend test matrix and manual visual acceptance remain outstanding. Phase 7 full implementation remains separate. Protected `backend/test.db` was not accessed in this continuation; inherited dirty status remains untouched and historical preservation is uncertified.
+## Cumulative repair source regression — December 7, 2026
+
+The new synthetic API regression executes five duplicate removals from a 105-row, eight-column upload, then excludes a target-copy feature using the first operation’s artifact ID. The final artifact contains 100 rows and seven columns, retains the 80/20 partition assignment, records parent/output hashes and lineage, and leaves original/intermediate bytes unchanged. A separate explicit original-based target repair produces 105 rows and seven columns. Backend focused pass: 35 passed, 6 skipped (worker-dependent), 0 failed, 36 warnings. Frontend TypeScript and production build passed; frontend test files did not execute because Node 26.13.1 failed before assertions with `uv_os_get_passwd / ENOMEM`. No visual/E2E browser validation was performed.
+
+## Model Evaluation comparison runtime regression — December 7, 2026
+
+Focused backend comparison regression: `backend/tests/test_evaluation_execution.py` — 9 passed, 0 failed, 12 existing dependency/deprecation warnings, using `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and controlled training disabled. Frontend TypeScript validation and Vite production build passed (temporary output directory). New API-contract and server-rendered comparison-panel tests are present, but Node 26.13.1 failed before importing either test with `uv_os_get_passwd / ENOMEM`; therefore their assertions are unexecuted. No browser testing or visual acceptance was performed.
+
+## Controlled training request validation correction — December 8, 2026
+
+The exact failure was frontend-side and occurred before network submission:
+the train/test controls rendered fallback values while validation read unset
+React state. The page now normalizes once for both validation and request
+construction, preserves feature order and source selection, clears stale
+dataset/repair selections, and prevents duplicate in-flight calls.
+
+`node --import tsx --test src/pages/controlledTrainingConfig.test.ts`:
+**4 passed**. Synthetic cases cover the displayed-default regression,
+unrelated column and target names, arbitrary partition names/labels,
+original/repaired source propagation, ordered features,
+classification/regression, and invalid form values. Backend
+`tests/test_evaluation_execution.py`: **10 passed, 13 warnings** using
+`DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and training disabled.
+`npx tsc --noEmit` passed; Vite production build passed (2,298 modules).
+
+These are focused helper/backend tests, not mounted-page/browser E2E or a real
+API submission. Docker training was not executed and the worker image was not
+rebuilt. The backend still validates the actual selected artifact; the UI
+does not yet fetch a repaired artifact's schema independently. No protected
+database, recovery snapshot, or existing user artifact was accessed.
+
+## Original Phase 7A/7B focused backend regression — December 8, 2026
+
+The focused command ran `tests/test_impact_analysis.py`,
+`tests/test_evaluation_execution.py`, and
+`tests/test_external_evaluation_import.py` with
+`DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and
+`PYTHONDONTWRITEBYTECODE=1`: **27 passed, 0 failed, 28 warnings**. Assertions
+covered the additive impact API response, preserved six-field legacy metrics,
+two synthetic dataset schemas, finding breakdowns, source-row deduplication
+and unavailable legacy identities, purpose-aware evaluation compatibility,
+and external-import regression behavior. This is unit/service/API testing,
+not browser end-to-end testing.
+
+No frontend code changed, so frontend tests, TypeScript, and production build
+were not run. No Docker worker or training was needed. Protected persistent
+databases, backups, and existing user artifacts were not accessed. Not
+validated: artifact-pair leakage rescans, entity/partition quality analysis,
+matched-record recomputation, browser integration, and manual owner review.
+
+## Original Phase 7A/7B selected-artifact continuation — December 8, 2026
+
+The focused command ran `tests/test_impact_analysis.py`,
+`tests/test_evaluation_execution.py`, and
+`tests/test_external_evaluation_import.py`: **28 passed, 0 failed, 29
+warnings**, using disposable SQLite and per-test temporary storage. The impact
+regression includes arbitrary synthetic column names and a fixture-owned
+original/output CSV pair with a recorded single-operation lineage and
+integrity hashes. It verifies selected lineage and artifact-backed
+original/source/retained counts, net change, retention, schema/missing/
+duplicate statistics, and that a count delta is not exact removed identity.
+
+This is backend service/API validation, not browser E2E. Repair/detector
+integration suites, Docker, frontend, TypeScript/build, and broad security
+matrix were not run in this continuation. No protected database or existing
+user artifact was accessed.
+
+## Original Phase 7A.2 focused validation — December 8, 2026
+
+The final focused backend run executed `tests/test_remediation_plans.py`,
+`tests/test_impact_analysis.py`, `tests/test_repairs_api.py`,
+`tests/test_combined_repair.py`, and `tests/test_repair_service.py`.
+
+Result: **74 passed, 0 failed**. Coverage exercised actual API/service
+execution for cumulative duplicate-removal then column exclusion, quarantine
+identity accounting, individual and combined duplicate repair sidecars,
+selected-lineage impact consumption, retained/removed counts, idempotency,
+and existing repair regressions. The run used
+`DLCV_TEST_DATABASE_URL=sqlite:///:memory:`; test fixtures created disposable
+per-test databases and temporary artifact directories. Scoped
+`git diff --check` passed.
+
+No browser E2E, Docker execution, frontend checks, persistent database,
+existing user artifact, or external import validation was run. This focused
+suite does not establish all cross-owner, corrupted-sidecar, cyclic-lineage,
+large-boundary, or composite-entity edge cases. Do not interpret this as full
+Phase 7 completion. Phase 7A.2 remains **PARTIALLY READY**.
+
+## Phase 7A.3 focused backend verification — December 8, 2026
+
+Consolidated focused selection covering impact API, duplicate, entity, target,
+temporal and generalized detectors, detector evidence validation, partition
+distribution, remediation plans, repair service, quarantine, repair API,
+combined repair and leakage API:
+
+```text
+188 passed, 0 failed, 184 warnings
+```
+
+The new API regression scans the verified registered original and selected
+repair output using production detectors in an isolated temporary database;
+it confirms persisted historical findings are unchanged, aggregate evidence
+persists, and a later impact GET references that verification while keeping
+the legacy six-field metrics response intact. Partition assertions cover
+arbitrary-label before/after counts and proportions. Tests used disposable
+SQLite and fixture-owned temporary artifacts. `PYTHONDONTWRITEBYTECODE=1`
+and `python -B` were used.
+
+Python AST parsing and scoped `git diff --check` passed. This is not browser
+E2E. Docker, frontend checks, production build, manual verification, and the
+full adversarial sidecar/ownership matrix were not run. Existing
+framework/dependency deprecation warnings remain.
+
+## Original Phase 7B.1 — backend evidence/comparison validation (December 8, 2026)
+
+The consolidated focused backend selection ran:
+
+```text
+104 passed, 6 skipped, 98 warnings
+```
+
+Included the new `tests/test_evaluation_evidence.py` service coverage and the
+existing evaluation execution, Docker-worker integration, external import,
+impact, remediation-plan, individual repair, combined repair, and repair
+service tests. The six Docker-worker integration cases were skipped because
+`MODEL_WORKER_IMAGE` was not configured. The new application-path evidence
+test used a deterministic test-double worker; it verifies row filtering,
+batch order, actual target/prediction alignment and private evidence
+generation, but does not validate Docker isolation or actual model execution.
+Other service tests verified digest rejection, intersection/coverage
+calculations, classification and regression metric recomputation, and
+comparison service output.
+
+Python bytecode writing was disabled with `PYTHONDONTWRITEBYTECODE=1` and
+`python -B`. AST parsing and scoped `git diff --check` passed. These are
+backend tests, not browser E2E. No frontend checks, Docker command/image
+rebuild, protected persistent database, recovery file, or existing user
+artifact was accessed. Existing deprecation/runtime warnings remain.
+
+Phase 7B.1 is **PARTIALLY READY**: actual pinned-worker validation and the
+broader evidence tamper/ownership/lineage matrix remain outstanding.
+
+## Original Phase 7A/7B final backend closure — December 8, 2026
+
+Focused consolidated backend validation (disposable SQLite, fixture-owned
+temporary artifacts, `PYTHONDONTWRITEBYTECODE=1`, `python -B`):
+
+```text
+209 passed, 0 skipped, 187 warnings
+```
+
+This selection covered remediation plans, record identity/repair, impact and
+artifact verification, prediction evidence/comparison, external imports,
+partition/detector regressions, and ownership/security tests. Actual pinned
+worker integration passed **6 tests, 16 warnings** using the pre-existing
+immutable worker image. Tests exercised synthetic original and repaired
+classification evaluation, regression evaluation, controlled logistic/linear
+training, persisted aligned target/prediction evidence, and recomputation of
+the recorded aggregate metrics from persisted evidence. No worker image
+rebuild or pull occurred. No tests were skipped in the final consolidated
+selection; no browser automation or browser E2E was run.
+
+Scoped `git diff --check` passed. Framework/dependency deprecation and model
+serialization warnings remain. No protected database, `.env`, credential,
+private key, existing user dataset/model/evaluation artifact, or backup was
+accessed. Full adversarial sidecar/owner/path/lineage and external evidence
+coverage remains incomplete; passing tests do not establish universal
+production readiness. See
+`update.d/2026-12-08-original-phase-7a-7b-final-backend-closure.md`.
+
+## Phase 7C focused frontend validation — December 8, 2026
+
+The following direct Node test selection passed:
+
+```text
+node --import tsx --test src/services/api.test.ts \
+  src/components/common/IntelligenceCharts.test.tsx \
+  src/pages/ImpactAnalysisPage.test.tsx
+66 passed, 0 failed, 0 skipped
+```
+
+Coverage includes legacy/versioned impact normalization, preservation of
+arbitrary partition keys and unavailable values, legitimate zero values,
+selected-repair query construction, explicit verification request payload,
+comparison-mode payload and matched-evidence mapping, plus existing impact
+count behavior. This is service/component-level validation; it is not browser
+E2E. `npm run lint` (`tsc --noEmit`) passed. `npm run build` passed with 2,298
+modules transformed; Vite noted that its output directory was outside the
+project root and therefore would not be emptied. No frontend browser,
+Playwright, visual, or manual interaction test was run. No backend source
+changed and no backend tests were run for this frontend-only phase.
+
+
+## Original Phase 7D report integration ? focused validation (December 8, 2026)
+
+Backend assurance-report/impact selection: **49 passed, 0 skipped, 40 warnings**. Frontend API/component selection: **60 passed, 0 skipped**. `npm run lint` (`tsc --noEmit`) passed. `npm run build` passed with 2,298 modules; Vite emitted an informational outside-project-root output-directory notice. Scoped `git diff --check` passed.
+
+These are backend service/API and frontend service/component results, not browser E2E. No browser automation, manual interaction, visual PDF inspection or Phase 7D Docker worker validation was performed. Earlier pinned-worker results are historical and were not rerun. Protected databases and existing user artifacts were not used.
+
+
+## Original Phase 7E focused regression results — December 9, 2026
+
+Final backend selection covered impact analysis, evaluation evidence, assurance API/exports, PDF, external evaluation, remediation, security and identity-adversarial tests: **95 passed, 0 failed, 0 skipped, 83 warnings**. Tests used `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` with Python bytecode writes disabled. Cross-format fixtures checked privacy canaries through detail/list and JSON, HTML, CSV and PDF, HTML escaping, numeric `-0.25`, formula-like strings and historical snapshot immutability. PDF-specific tests passed **7/7**.
+
+Focused frontend selection (`api.test.ts`, `ImpactAnalysisPage.test.tsx`, `ModelEvaluationComparisonPanel.test.tsx`): **67 passed, 0 failed, 0 skipped**. Mapper fixtures cover all seven comparison purposes, nullable/omitted optional compatibility fields, malformed response rejection, unavailable/descriptive states and selected report scope. There are no dedicated `ReportsPage` or `ReportDetailPage` component tests; report mapping/detail/download endpoints are covered by `api.test.ts`.
+
+`npm run lint` passed (`tsc --noEmit`; this is TypeScript checking, not ESLint). Production build passed with **2,298 modules**. Scoped `git diff --check` passed. A synthetic two-page PDF was rendered and visually reviewed with no clipping or overlap; this does not validate an actual persisted user report.
+
+Browser E2E was not run. The checked-in Playwright fixture resets a local backend endpoint, registers a user and uploads a dataset; its database and artifact roots were not confirmed disposable. No Docker worker was rebuilt or run. Earlier pinned-worker results are historical and were not rerun. The full ownership/path/lineage, partition-integrity, external prediction identity and protocol-compatibility matrices remain incomplete.
+
+The historical export fixture now deliberately includes `DESCRIPTIVE_ONLY` compatibility with stale aggregate, percentage-point, per-class, confusion-matrix and performance-assessment fields. Detail/list and all four exports project these differences to unavailable and an inconclusive report conclusion; the database snapshot is asserted byte-for-byte/equality unchanged.
+
+## Phase 7F continuation validation — December 9, 2026
+
+Earlier consolidated backend validation: **143 passed, 0 failed, 0 skipped, 115 warnings**, including six pinned-worker integration tests on the existing image. The later focused command, from `backend/`, was:
+
+`python -m pytest -q tests/test_impact_analysis.py tests/test_evaluation_evidence.py tests/test_evaluation_execution.py tests/test_evaluation_worker_integration.py tests/test_profiling_distribution_reports_api.py tests/test_report_pdf.py tests/test_external_evaluation_import.py tests/test_remediation_identity_adversarial.py`
+
+With `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and `PYTHONDONTWRITEBYTECODE=1`, the recheck returned **67 passed, 6 skipped, 43 warnings**. Skips are not passes. Focused frontend tests previously passed **74/74**. A later rerun of `api.test.ts`, `ImpactAnalysisPage.test.tsx` and `ModelEvaluationComparisonPanel.test.tsx` did not initialize: all three files failed before test execution with Node `uv_os_get_passwd returned ENOMEM` (zero test cases passed in that rerun); it was not retried. TypeScript and production build passed earlier (2,298 modules).
+
+The earlier pinned-worker run and later skipped tests are separate events. Browser E2E, authenticated full-workflow execution, standalone HTML browser inspection and live application report generation/export were not performed. A synthetic PDF was rendered to three pages and inspected; this is not real report acceptance. Phase 7F and overall Phase 7 remain **PARTIALLY READY**.
+
+## Distribution Shift and Partition Comparison validation — December 10, 2026
+
+Final backend execution used the guarded disposable database configuration:
+
+`$env:DLCV_TEST_DATABASE_URL='sqlite:///:memory:'; rtk proxy pytest -q backend/tests`
+
+The initial run before the final test-only regression returned **533 passed, 31 skipped, 375 warnings** in 143.78s. The added numeric-target regression passed independently (**1 passed, 7 deselected**); final full rerun: **534 passed, 31 skipped, 375 warnings** in 145.29s. The test fixture also creates a fresh per-test SQLite file under pytest `tmp_path` and redirects upload/processed/quarantine stores into per-test temporary directories. The 31 skipped tests are not passes. A focused selection of partition statistics, cross-dataset statistics, distribution/report API, and PDF privacy tests returned **33 passed, 25 warnings**. A previous full-suite attempt had 8 failures caused by an omitted histogram-overlap value after refactoring to shared PSI utilities; `histogram_overlap` was added to the shared primitive and the final full backend run passed.
+
+Frontend:
+
+- `rtk proxy node --import tsx --test src/services/api.test.ts src/pages/DistributionShiftPage.test.tsx src/pages/PartitionDistributionPage.test.ts`: **64 passed, 0 failed, 0 skipped**.
+- `rtk proxy npm run lint` (`tsc --noEmit`): passed.
+- `rtk proxy npm run build -- --outDir C:\Users\sanja\AppData\Local\Temp\DLCV-distribution-partition-audit-final-build-20261210`: passed; 2,298 modules transformed.
+- Full `rtk proxy npm test`: 142 tests executed, **141 passed, 1 failed, 0 skipped**. The failure was pre-existing/out of scope: `FindingEvidencePanel.test.tsx` expects “Not provided by backend,” while the unchanged component emits “No evidence object was returned by the backend.” It was not suppressed or modified.
+
+Runtime/browser limitations: Docker Engine inspection succeeded (`linux`, cgroup v2), but `docker compose ps` returned `no configuration file provided: not found`; no supported Compose deployment file is present. The checked-in Playwright config starts only the frontend and reuses an existing backend at `localhost:8001`. Its fixtures reset auth limits, register accounts and persist uploaded datasets, with no proof that database or artifact roots are disposable. Therefore `npm run test:e2e` was deliberately not run. No live browser workflow, mobile viewport inspection, keyboard audit, report PDF page inspection, HTML export browser review, worker run, or production/development database access was performed.
+
+The focused API tests exercised CSV upload to distribution comparison, measured-zero PSI, independently expected categorical TV distance, missing-column unavailability, source hash capture and rejection after source mutation; partition analysis exercised exact custom labels, configuration fingerprint staleness, report stale-state projection, and privacy-canary redaction. These are disposable API/service tests, not browser E2E. Module readiness remains **PARTIALLY READY** until an authorized isolated browser/runtime acceptance environment is supplied.
+
+## Distribution Shift acceptance retest — December 11, 2026
+
+## Partition Comparison automated acceptance — December 11, 2026
+
+Browser E2E is intentionally **NOT RUN** for this task. This section records automated service/API/component evidence only and does not claim visual or browser acceptance.
+
+| Test | Automated result | Evidence |
+|---|---|---|
+| PC-T01 Basic comparison | PASS (service/API); partial product acceptance | API persistence/read and ownership tests; component/API mapping tests |
+| PC-T02 Counts and proportions | PASS for counts and feature proportions; global percentage field not supported | Deterministic 60/20/20 fixture checks selected counts, other-row accounting and independently derived 60/20 or 75/25 denominators |
+| PC-T03 Numeric/categorical distributions | PASS | Independent ten-bin PSI oracle; TV 0.30 and new-category TV 0.50; reverse-direction symmetry |
+| PC-T04 Target semantics | PARTIAL PASS | String binary/multiclass targets are categorical; numeric targets are numeric by profile. No explicit task-type field exists, so encoded classification versus regression cannot be qualified |
+| PC-T05 Exact labels | PASS for supported string labels | Distinct case, whitespace, Unicode and custom labels resolve to exact populations |
+| PC-T06 Invalid configuration | PASS for tested invalid cases | Missing configuration/column, all-null split, absent and same labels, missing/nonexistent/foreign-owned dataset, stale source |
+| PC-T07 Freshness/history/stale response | PASS for automated scope | Source and configuration fingerprint checks; report staleness; immutable historical snapshot; deterministic deferred-promise generation tests |
+
+Exact current commands and results:
+
+- From repository root, with `DLCV_TEST_DATABASE_URL=sqlite:///:memory:`: `rtk proxy pytest -q backend/tests/test_partition_distribution_service.py backend/tests/test_profiling_distribution_reports_api.py backend/tests/test_report_pdf.py` — **42 passed, 26 warnings**.
+- `rtk proxy node --import tsx --test src/pages/PartitionDistributionPage.test.ts src/services/api.test.ts src/pages/DistributionShiftPage.test.tsx` — **67 passed, 0 failed, 0 skipped**.
+- Full backend: `DLCV_TEST_DATABASE_URL=sqlite:///:memory: rtk proxy pytest -q backend/tests` — **549 passed, 31 skipped, 376 warnings** (148.65s).
+- `rtk proxy npm test` — **145 executed, 144 passed, 1 failed, 0 skipped**. The unrelated existing `FindingEvidencePanel.test.tsx` expected “Not provided by backend”; component output remains “No evidence object was returned by the backend.”
+- `rtk proxy npm run lint` — passed. Temporary-output build — passed, **2,299 modules transformed**.
+
+The backend fixtures use test `tmp_path` storage and disposable per-test SQLite files after the test bootstrap validates in-memory SQLite; repository `backend/test.db` was not used by these commands. No live app, browser, responsive, visual or manual acceptance was performed. Resource/performance benchmarking and broad path/symlink/oversize adversarial tests were not run.
+
+Browser E2E was intentionally excluded per the task instruction. Acceptance evidence therefore distinguishes service/API/frontend automation from browser verification:
+
+| Test | Backend/API/component evidence | Browser | Status |
+|---|---|---|---|
+| DS-T01 basic comparison | Valid API create/history flow and selector/mapper tests | Not run | PARTIAL PASS |
+| DS-T02 identical and measured zero | Identical independent fixture and persisted-zero API/mapping tests | Not run | PARTIAL PASS |
+| DS-T03 numeric shift | Independent PSI oracle, expected 20.638652528476545; reverse direction tested | Not run | PARTIAL PASS |
+| DS-T04 categorical shift | Independent TV 0.30 and new-category TV 0.50 | Not run | PARTIAL PASS |
+| DS-T05 missing/incompatible features | Unavailable/type mismatch/all-null service tests and API source checks | Not run | PARTIAL PASS |
+| DS-T06 population normalization | Equivalent 100-row and 200-row fixture yields TV/PSI zero | Not run | PARTIAL PASS |
+| DS-T07 history/stale responses | API persistence, pagination, owner scope; generation guards inspected | Not run; no delayed-response page test | PARTIAL PASS |
+| DS-T08 invalid selection | Missing/nonexistent/same/foreign IDs and stale source API cases | Not run | PARTIAL PASS |
+
+Focused backend/API command `rtk proxy pytest -q backend/tests/test_distribution_comparison_service.py backend/tests/test_profiling_distribution_reports_api.py`: **22 passed, 25 warnings**. Targeted frontend command `rtk proxy node --import tsx --test src/services/api.test.ts src/pages/DistributionShiftPage.test.tsx src/pages/PartitionDistributionPage.test.ts`: **64 passed**. Final full backend: **538 passed, 31 skipped, 375 warnings** (160.65s). Full frontend: **141 passed, 1 unrelated existing FindingEvidencePanel expectation failure**. `npm run lint` and production build passed. Exact expected/actual values and acceptance limitations are recorded in `update.d/2026-12-11-distribution-shift-comprehensive-acceptance-and-defect-closure.md`. No browser result is implied by the automated status.
+## Automated comparison integration closure — December 11, 2026
+
+Current automated evidence: full backend 557 passed, 32 skipped, 376 warnings (152.36s); full frontend 148 passed, 0 failed; TypeScript passed; production build passed with 2,299 modules. Focused service/API/report suite passed 56 with one symlink-privilege skip. Distribution Shift stale request guards, shifted fixture API/history, partition percentages, CSV/XLSX service behavior, path containment, report safety and evidence-state distinctions were exercised. Browser E2E is NOT RUN by explicit instruction and is not counted as automated UI evidence. See the combined dated closure record.

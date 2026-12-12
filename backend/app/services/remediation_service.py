@@ -39,6 +39,9 @@ from app.services.temporal_analysis_service import evaluate_temporal_partitions
 
 
 _ROW_REFERENCE_LIMIT = 200
+_IDENTITY_EVIDENCE_VERSION = "1.0"
+_IDENTITY_EVIDENCE_MAX_ROWS = 500_000
+_IDENTITY_EVIDENCE_MAX_BYTES = 64 * 1024 * 1024
 _KNOWN_FINDING_TYPES = {
     "exact_duplicate",
     "entity_overlap",
@@ -65,7 +68,10 @@ def _http_error(code: int, detail: str) -> HTTPException:
 
 
 def _canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    )
 
 
 def _sha256_json(value: Any) -> str:
@@ -80,6 +86,285 @@ def _source_row_identity(source_hash: str, source_position: int) -> str:
             "source_row_position": int(source_position),
         }
     )
+
+
+def _identity_evidence_digest(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _load_parent_identity_rows(
+    *,
+    db: Session,
+    dataset: models.Dataset,
+    source_operation_id: str | None,
+    source_hash: str,
+    row_count: int,
+) -> tuple[list[dict[str, Any]] | None, str | None, str | None, int | None]:
+    """Resolve original identities for the exact source artifact being repaired."""
+    if row_count > _IDENTITY_EVIDENCE_MAX_ROWS:
+        return None, "source_exceeds_identity_evidence_row_limit", None, None
+    if source_operation_id is None:
+        if not dataset.file_sha256 or not hmac.compare_digest(
+            str(dataset.file_sha256).lower(), str(source_hash).lower()
+        ):
+            return None, "original_artifact_hash_unavailable", None, None
+        rows = [
+            {
+                "identity": _source_row_identity(str(dataset.file_sha256), ordinal),
+                "original_ordinal": ordinal,
+            }
+            for ordinal in range(row_count)
+        ]
+        return rows, None, str(dataset.file_sha256), row_count
+
+    parent = db.query(models.RepairRecord).filter_by(
+        id=source_operation_id,
+        dataset_id=dataset.id,
+        status="completed",
+    ).first()
+    if parent is None or not parent.output_file_sha256 or not hmac.compare_digest(
+        str(parent.output_file_sha256).lower(), str(source_hash).lower()
+    ):
+        return None, "selected_parent_operation_or_hash_unavailable", None, None
+    metadata = parent.operation_metadata if isinstance(parent.operation_metadata, dict) else {}
+    reference = metadata.get("record_identity_evidence")
+    if not isinstance(reference, dict) or reference.get("status") != "verified":
+        return None, "parent_operation_has_no_verified_identity_mapping", None, None
+    filename = reference.get("filename")
+    expected_hash = reference.get("artifact_sha256")
+    if (
+        not isinstance(filename, str)
+        or Path(filename).name != filename
+        or not isinstance(expected_hash, str)
+    ):
+        return None, "parent_identity_evidence_reference_invalid", None, None
+    root = PROCESSED_DIR.resolve()
+    path = (root / filename).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None, "parent_identity_evidence_path_invalid", None, None
+    if not path.is_file() or path.stat().st_size > _IDENTITY_EVIDENCE_MAX_BYTES:
+        return None, "parent_identity_evidence_missing_or_oversized", None, None
+    actual_hash = compute_file_sha256(path)
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        return None, "parent_identity_evidence_hash_mismatch", None, None
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(_IDENTITY_EVIDENCE_MAX_BYTES + 1)
+        if len(raw) > _IDENTITY_EVIDENCE_MAX_BYTES:
+            return None, "parent_identity_evidence_missing_or_oversized", None, None
+
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate identity evidence key.")
+                result[key] = value
+            return result
+
+        def reject_nonfinite(value):
+            raise ValueError(f"Invalid JSON numeric constant: {value}")
+
+        envelope = json.loads(
+            raw,
+            object_pairs_hook=unique_object,
+            parse_constant=reject_nonfinite,
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return None, "parent_identity_evidence_unreadable", None, None
+    if not isinstance(envelope, dict):
+        return None, "parent_identity_evidence_invalid", None, None
+    digest = envelope.pop("evidence_sha256", None)
+    if (
+        digest != _identity_evidence_digest(envelope)
+        or digest != reference.get("evidence_sha256")
+        or envelope.get("schema_version") != _IDENTITY_EVIDENCE_VERSION
+        or envelope.get("dataset_id") != dataset.id
+        or envelope.get("operation_id") != parent.id
+        or envelope.get("output_sha256") != parent.output_file_sha256
+        or type(envelope.get("row_count")) is not int
+        or envelope.get("row_count") != row_count
+        or type(envelope.get("source_row_count")) is not int
+        or envelope.get("source_row_count") > _IDENTITY_EVIDENCE_MAX_ROWS
+        or envelope.get("source_row_count") < 0
+        or envelope.get("parent_sha256") != parent.input_file_sha256
+        or envelope.get("parent_operation_id") != (
+            metadata.get("artifact_lineage", {}).get("parent_operation_id")
+            if isinstance(metadata.get("artifact_lineage"), dict) else None
+        )
+        or not isinstance(envelope.get("original_sha256"), str)
+        or type(envelope.get("original_record_count")) is not int
+        or envelope.get("original_record_count") > _IDENTITY_EVIDENCE_MAX_ROWS
+        or envelope.get("original_record_count") < 0
+        or envelope.get("original_record_count") < row_count
+        or envelope.get("original_record_count") != reference.get("original_record_count")
+        or not hmac.compare_digest(
+            str(envelope.get("original_sha256", "")).lower(),
+            str(dataset.file_sha256 or "").lower(),
+        )
+    ):
+        return None, "parent_identity_evidence_binding_or_digest_mismatch", None, None
+    rows = envelope.get("retained_records")
+    if (
+        not isinstance(rows, list)
+        or len(rows) != row_count
+        or len(rows) > _IDENTITY_EVIDENCE_MAX_ROWS
+        or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("identity"), str)
+            or type(item.get("original_ordinal")) is not int
+            or item["original_ordinal"] < 0
+            or item["original_ordinal"] >= envelope["original_record_count"]
+            or item.get("identity") != _source_row_identity(
+                envelope["original_sha256"], item["original_ordinal"]
+            )
+            for item in rows
+        )
+        or len({item["identity"] for item in rows}) != row_count
+        or len({item["original_ordinal"] for item in rows}) != row_count
+    ):
+        return None, "parent_identity_mapping_cardinality_or_uniqueness_invalid", None, None
+    return rows, None, envelope["original_sha256"], envelope["original_record_count"]
+
+
+def _identity_entity_value(value: Any) -> Any:
+    if pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        try:
+            value = value.item()
+        except (TypeError, ValueError):
+            pass
+    if hasattr(value, "isoformat") and not isinstance(value, str):
+        try:
+            return {"type": type(value).__name__, "value": value.isoformat()}
+        except (TypeError, ValueError):
+            pass
+    return {"type": type(value).__name__, "value": str(value)}
+
+
+def _write_record_identity_evidence(
+    *,
+    db: Session,
+    dataset: models.Dataset,
+    record_id: str,
+    source_operation_id: str | None,
+    source_hash: str,
+    frame: pd.DataFrame,
+    output_hash: str,
+    output_source_positions: list[int],
+    quarantine_source_positions: list[int],
+    plan: dict[str, Any],
+) -> tuple[dict[str, Any], Path | None]:
+    parent_rows, unavailable_reason, original_sha256, original_record_count = _load_parent_identity_rows(
+        db=db,
+        dataset=dataset,
+        source_operation_id=source_operation_id,
+        source_hash=source_hash,
+        row_count=len(frame),
+    )
+    if parent_rows is None:
+        return {
+            "status": "unavailable",
+            "schema_version": _IDENTITY_EVIDENCE_VERSION,
+            "reason": unavailable_reason,
+        }, None
+    affected_positions = plan.get("affected_source_row_positions", [])
+    removed_positions = plan.get("rows_to_remove", [])
+    if (
+        len(output_source_positions) > _IDENTITY_EVIDENCE_MAX_ROWS
+        or len(set(output_source_positions)) != len(output_source_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in output_source_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in affected_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in removed_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in quarantine_source_positions)
+        or len(set(quarantine_source_positions)) != len(quarantine_source_positions)
+    ):
+        return {
+            "status": "unavailable",
+            "schema_version": _IDENTITY_EVIDENCE_VERSION,
+            "reason": "transformation_identity_mapping_invalid",
+        }, None
+
+    retained = [parent_rows[position] for position in output_source_positions]
+    affected = [parent_rows[position]["identity"] for position in sorted(set(affected_positions))]
+    removed = [parent_rows[position]["identity"] for position in sorted(set(removed_positions))]
+    quarantined = [parent_rows[position]["identity"] for position in sorted(set(quarantine_source_positions))]
+    config = plan.get("remediation_configuration", {})
+    configured_entities = config.get("entity_columns") if isinstance(config, dict) else None
+    if not configured_entities and isinstance(config, dict) and config.get("entity_column"):
+        configured_entities = [config["entity_column"]]
+    configured_entities = (
+        list(dict.fromkeys(configured_entities))
+        if isinstance(configured_entities, list) and all(isinstance(x, str) for x in configured_entities)
+        else []
+    )
+    entity_ids: list[str] = []
+    missing_entity_rows = 0
+    if configured_entities and all(column in frame.columns for column in configured_entities):
+        for position in sorted(set(affected_positions)):
+            values = [_identity_entity_value(frame.iloc[position][column]) for column in configured_entities]
+            if any(value is None for value in values):
+                missing_entity_rows += 1
+                continue
+            entity_ids.append(_identity_evidence_digest({
+                "original_sha256": dataset.file_sha256,
+                "entity_columns": configured_entities,
+                "values": values,
+            }))
+    payload = {
+        "schema_version": _IDENTITY_EVIDENCE_VERSION,
+        "dataset_id": dataset.id,
+        "operation_id": record_id,
+        "parent_operation_id": source_operation_id,
+        "original_sha256": original_sha256,
+        "parent_sha256": source_hash,
+        "output_sha256": output_hash,
+        "original_record_count": original_record_count,
+        "source_row_count": len(frame),
+        "row_count": len(retained),
+        "retained_records": retained,
+        "affected_record_ids": affected,
+        "removed_record_ids": removed,
+        "quarantined_record_ids": quarantined,
+        "removed_quarantine_overlap_count": len(set(removed) & set(quarantined)),
+        "entity_columns": configured_entities,
+        "affected_entity_ids": sorted(set(entity_ids)),
+        "missing_entity_identity_rows": missing_entity_rows,
+        "entity_identity_complete": (
+            not affected_positions
+            or (bool(configured_entities) and missing_entity_rows == 0)
+        ),
+    }
+    evidence = {**payload, "evidence_sha256": _identity_evidence_digest(payload)}
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    evidence_path = PROCESSED_DIR / f"{record_id}-record-identities.json"
+    created = False
+    try:
+        with evidence_path.open("x", encoding="utf-8", newline="") as output:
+            created = True
+            json.dump(evidence, output, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            output.flush()
+            os.fsync(output.fileno())
+    except Exception:
+        if created:
+            evidence_path.unlink(missing_ok=True)
+        raise
+    return {
+        "status": "verified",
+        "schema_version": _IDENTITY_EVIDENCE_VERSION,
+        "filename": evidence_path.name,
+        "artifact_sha256": compute_file_sha256(evidence_path),
+        "evidence_sha256": evidence["evidence_sha256"],
+        "original_sha256": original_sha256,
+        "original_record_count": evidence["original_record_count"],
+        "row_count": len(retained),
+        "affected_count": len(affected),
+        "removed_count": len(removed),
+        "quarantined_count": len(quarantined),
+        "identity_coverage": 1.0 if len(retained) == len(output_source_positions) else 0.0,
+    }, evidence_path
 
 
 def _safe_source_path(dataset: models.Dataset) -> Path:
@@ -3747,6 +4032,28 @@ def execute_remediation_plan(
         if result_status == "fully_remediated_for_selected_rules" and unresolved_ids:
             result_status = "partially_remediated"
 
+        identity_evidence = {
+            "status": "unavailable",
+            "schema_version": _IDENTITY_EVIDENCE_VERSION,
+            "reason": "repair_artifact_verification_failed",
+        }
+        identity_evidence_path = None
+        if verification.get("all_checks_passed") is True:
+            identity_evidence, identity_evidence_path = _write_record_identity_evidence(
+                db=db,
+                dataset=dataset,
+                record_id=plan_id,
+                source_operation_id=plan.get("source_operation_id"),
+                source_hash=source_hash,
+                frame=frame,
+                output_hash=final_hash,
+                output_source_positions=output_source_row_positions,
+                quarantine_source_positions=quarantine_source_row_positions,
+                plan=plan,
+            )
+            if identity_evidence_path is not None:
+                created_paths.append(identity_evidence_path)
+
         report_manifest = {
             "remediation_plan_version": plan.get("version"),
             "plan_id": plan_id,
@@ -3767,6 +4074,10 @@ def execute_remediation_plan(
             "final_column_count": len(verified_output.columns),
             "removed_row_count": len(plan.get("rows_to_remove", [])),
             "quarantined_row_count": len(plan.get("quarantine_source_row_positions", [])),
+            "record_identity_evidence": {
+                key: value for key, value in identity_evidence.items()
+                if key != "filename"
+            },
             "target_column": plan.get("remediation_configuration", {}).get(
                 "target_column"
             ),
@@ -3860,6 +4171,7 @@ def execute_remediation_plan(
             "repair_report_sha256": report_hash,
             "manifest_sha256": manifest_hash,
             "quarantine_output_sha256": quarantine_hash,
+            "record_identity_evidence": identity_evidence,
             "final_row_count": len(verified_output),
             "final_column_count": len(verified_output.columns),
             "removed_row_count": len(plan.get("rows_to_remove", [])),

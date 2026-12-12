@@ -44,6 +44,16 @@ test('evidence panel safely labels unknown types and absent optional evidence fi
 
   assert.match(markup, /Unknown finding type \(future_detector\)/);
   assert.match(markup, /unrated/);
-  assert.match(markup, /Not provided by backend/);
   assert.match(markup, /No evidence object was returned by the backend/);
+  assert.doesNotMatch(markup, /Not provided by backend/);
+});
+
+test('evidence object with missing detector fields is distinct from no evidence object', () => {
+  const markup = renderToStaticMarkup(
+    <FindingEvidencePanel finding={{ ...persistedFinding, evidence: {} }} />
+  );
+
+  assert.match(markup, /aria-label="Finding evidence"/);
+  assert.match(markup, /\{\}/);
+  assert.doesNotMatch(markup, /No evidence object was returned by the backend/);
 });

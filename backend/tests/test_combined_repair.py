@@ -35,6 +35,12 @@ def combined_dataset(client, test_db, tmp_path, monkeypatch):
     processed_dir.mkdir()
     monkeypatch.setattr(repair_service, "ORIGINAL_DIR", original_dir)
     monkeypatch.setattr(repair_service, "PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr("app.services.remediation_service.PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr("app.services.workflow_service.PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr(
+        "app.core.dataset_service.get_file_path",
+        lambda filename: original_dir / filename,
+    )
     monkeypatch.setattr("app.api.v1.repairs.PROCESSED_DIR", processed_dir)
     monkeypatch.setattr(
         "app.services.repair_quarantine_utils.ORIGINAL_DIR",
@@ -274,7 +280,20 @@ def test_combined_repair_applies_two_findings_once_and_is_idempotent(combined_da
     assert output_path.read_text(encoding="utf-8") == EXPECTED_CSV
     assert result["output_file_sha256"] == hashlib.sha256(output_path.read_bytes()).hexdigest()
     assert original_path.read_bytes() == original_bytes
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    identity_ref = metadata["record_identity_evidence"]
+    assert identity_ref["status"] == "verified"
+    assert {
+        path.name for path in combined_dataset["processed_dir"].iterdir()
+    } == {result["output_filename"], identity_ref["filename"]}
+    impact = client.get(
+        f"/api/v1/impact-metrics/{dataset_id}",
+        params={"repair_operation_id": result["id"]},
+    )
+    assert impact.status_code == 200, impact.text
+    row_impact = impact.json()["analysis"]["rows"]
+    assert row_impact["unique_affected"]["value"] == 2
+    assert row_impact["removed_count"]["value"] == 2
+    assert row_impact["verified_retained_count"]["value"] == 3
 
     repeated = client.post(
         f"/api/v1/datasets/{dataset_id}/repairs/combined",
@@ -286,7 +305,9 @@ def test_combined_repair_applies_two_findings_once_and_is_idempotent(combined_da
     )
     assert repeated.status_code == 201
     assert repeated.json() == result
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    assert {
+        path.name for path in combined_dataset["processed_dir"].iterdir()
+    } == {result["output_filename"], identity_ref["filename"]}
 
     history = client.get(f"/api/v1/datasets/{dataset_id}/repairs")
     assert history.status_code == 200
@@ -618,7 +639,7 @@ def test_combined_repair_skips_resolved_and_stale_findings(combined_dataset):
         "duplicate-e002",
         "stale-duplicate",
     }
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    assert len(list(combined_dataset["processed_dir"].iterdir())) == 2
 
     all_skipped = generate(
         combined_dataset["client"],
@@ -631,7 +652,7 @@ def test_combined_repair_skips_resolved_and_stale_findings(combined_dataset):
         "finding_id": "duplicate-e002",
         "reason": "Finding status is 'resolved', not 'open'.",
     }]
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    assert len(list(combined_dataset["processed_dir"].iterdir())) == 2
 
 
 def test_combined_repair_skips_finding_already_repaired_individually(combined_dataset):

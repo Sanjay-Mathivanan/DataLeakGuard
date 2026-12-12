@@ -1,5 +1,5 @@
 import { SplitDistribution } from '../components/common/IntelligenceCharts';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Bar,
@@ -21,6 +21,7 @@ import {
 } from '../services/api';
 import { CardSkeleton } from '../components/common/LoadingSkeleton';
 import { formatDateTime } from '../components/common/ListPagination';
+import { LatestRequestGeneration, settleLatestRequest } from './latestRequest';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -36,6 +37,14 @@ const formatMetric = (value: unknown): string => {
   const number = asNumber(value);
   return number === null ? '—' : number.toLocaleString(undefined, { maximumFractionDigits: 4 });
 };
+
+export function formatPopulationShare(
+  percentage: unknown,
+  scope: 'dataset' | 'selected pair'
+): string {
+  const number = asNumber(percentage);
+  return number === null ? 'Unavailable' : `${number.toFixed(2)}% of ${scope}`;
+}
 
 const statusLabel = (value: unknown): string =>
   typeof value === 'string' ? value.replaceAll('_', ' ') : 'Unavailable';
@@ -68,14 +77,14 @@ export function buildPartitionCategoryChartData(
   referencePartition: string,
   comparisonPartition: string,
   limit = 20
-): Array<Record<string, string | number>> {
+): Array<Record<string, string | number | null>> {
   if (!Array.isArray(values)) return [];
   return values.slice(0, limit).map((value) => {
     const item = asRecord(value);
     return {
       category: String(item.category ?? ''),
-      [referencePartition]: asNumber(item.reference_percentage) ?? 0,
-      [comparisonPartition]: asNumber(item.comparison_percentage) ?? 0,
+      [referencePartition]: asNumber(item.reference_percentage),
+      [comparisonPartition]: asNumber(item.comparison_percentage),
     };
   });
 }
@@ -94,6 +103,9 @@ export const PartitionDistributionPage: React.FC = () => {
   const [loadingDataset, setLoadingDataset] = useState(false);
   const [running, setRunning] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const runGeneration = useRef(new LatestRequestGeneration());
+
+  useEffect(() => () => runGeneration.current.invalidate(), []);
 
   useEffect(() => {
     let active = true;
@@ -115,6 +127,7 @@ export const PartitionDistributionPage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    runGeneration.current.invalidate();
     setDataset(null);
     setAnalysis(null);
     setReferencePartition('');
@@ -201,7 +214,7 @@ export const PartitionDistributionPage: React.FC = () => {
   );
 
   const contentState = getPartitionDistributionContentState({
-    loading: loadingDataset,
+    loading: loadingDataset || running,
     datasetSelected: Boolean(datasetId),
     datasetAvailable: Boolean(dataset),
     configuredSplit: Boolean(configuredSplit),
@@ -210,21 +223,26 @@ export const PartitionDistributionPage: React.FC = () => {
 
   const runAnalysis = async () => {
     if (!datasetId || !referencePartition.trim() || !comparisonPartition.trim()) return;
+    const generation = runGeneration.current.begin();
     setRunning(true);
     setErrorMessage('');
     setAnalysis(null);
-    try {
-      const completed = await createPartitionDistributionAnalysis(
+    await settleLatestRequest(
+      runGeneration.current,
+      generation,
+      () => createPartitionDistributionAnalysis(
         datasetId,
         referencePartition,
         comparisonPartition
-      );
-      setAnalysis(completed);
-    } catch (failure) {
-      setErrorMessage(failure instanceof Error ? failure.message : 'Partition comparison failed.');
-    } finally {
-      setRunning(false);
-    }
+      ),
+      {
+        onSuccess: (completed) => setAnalysis(completed),
+        onError: (failure) => setErrorMessage(
+          failure instanceof Error ? failure.message : 'Partition comparison failed.'
+        ),
+        onSettled: () => setRunning(false),
+      }
+    );
   };
 
   if (loadingDatasets) {
@@ -250,7 +268,11 @@ export const PartitionDistributionPage: React.FC = () => {
           <select
             aria-label="Dataset"
             value={datasetId}
-            onChange={(event) => setDatasetId(event.target.value)}
+            onChange={(event) => {
+              runGeneration.current.invalidate();
+              setRunning(false);
+              setDatasetId(event.target.value);
+            }}
             className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
           >
             <option value="">Select a dataset</option>
@@ -263,7 +285,11 @@ export const PartitionDistributionPage: React.FC = () => {
             aria-label="Reference partition"
             list="configured-partitions"
             value={referencePartition}
-            onChange={(event) => setReferencePartition(event.target.value)}
+            onChange={(event) => {
+              runGeneration.current.invalidate();
+              setRunning(false);
+              setReferencePartition(event.target.value);
+            }}
             placeholder="Choose observed label"
             className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
             disabled={!dataset}
@@ -275,7 +301,11 @@ export const PartitionDistributionPage: React.FC = () => {
             aria-label="Comparison partition"
             list="configured-partitions"
             value={comparisonPartition}
-            onChange={(event) => setComparisonPartition(event.target.value)}
+            onChange={(event) => {
+              runGeneration.current.invalidate();
+              setRunning(false);
+              setComparisonPartition(event.target.value);
+            }}
             placeholder="Choose a different label"
             className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
             disabled={!dataset}
@@ -288,7 +318,7 @@ export const PartitionDistributionPage: React.FC = () => {
           <button
             type="button"
             disabled={!dataset || !configuredSplit || !referencePartition.trim()
-              || !comparisonPartition.trim() || referencePartition.trim() === comparisonPartition.trim()
+              || !comparisonPartition.trim() || referencePartition === comparisonPartition
               || running || loadingDataset}
             onClick={() => void runAnalysis()}
             className="w-full rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50 button-primary"
@@ -335,12 +365,16 @@ export const PartitionDistributionPage: React.FC = () => {
 
       {contentState === 'ready' && analysis && (
         <>
+          <p className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+            These are descriptive comparisons of rows selected by the configured split column.
+            Record identity, partition reassignment, leakage, causality, and model impact are not verified here.
+          </p>
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
               ['Result', statusLabel(summary.status)],
               ['Features compared', String(summary.feature_count ?? 'Not reported')],
-              ['Potential shifts', String(summary.potential_shift_count ?? 'Not reported')],
-              ['Statistical differences', String(summary.significant_difference_count ?? 'Not reported')],
+              ['Review-threshold flags', String(summary.review_threshold_exceedance_count
+                ?? summary.potential_shift_count ?? 'Not reported')],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border border-slate-200 bg-white p-4">
                 <span className="text-xs text-slate-500">{label}</span>
@@ -349,13 +383,73 @@ export const PartitionDistributionPage: React.FC = () => {
             ))}
           </section>
 
-          <section
-            aria-label="Target class distribution"
+          {Object.keys(asRecord(result.population_summary)).length > 0 && (
+            <section
+              aria-label="Partition population percentages"
+              className="rounded-xl border border-slate-200 bg-white p-4"
+            >
+              <h2 className="text-sm font-semibold text-slate-900">Population shares</h2>
+              <p className="mt-1 text-xs text-slate-600">
+                Dataset percentages use all dataset rows. Selected-pair percentages use only the two compared partitions.
+              </p>
+              <div className="mt-3 grid gap-4 md:grid-cols-2">
+                <div>
+                  <h3 className="text-xs font-medium text-slate-700">
+                    Selected comparison population ({formatMetric(
+                      asRecord(result.population_summary).selected_rows
+                    )} rows)
+                  </h3>
+                  <ul className="mt-1 space-y-1 text-xs text-slate-600">
+                    {(Array.isArray(asRecord(result.population_summary).selected_partition_populations)
+                      ? asRecord(result.population_summary).selected_partition_populations as unknown[]
+                      : []).map((entry, index) => {
+                      const item = asRecord(entry);
+                      const percentage = asNumber(item.percentage);
+                      return (
+                        <li key={`${String(item.label)}-${index}`}>
+                          {String(item.label ?? 'Unknown partition')}: {formatMetric(item.row_count)} rows;{' '}
+                          {formatPopulationShare(percentage, 'selected pair')}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+                <div>
+                  <h3 className="text-xs font-medium text-slate-700">
+                    Full dataset ({formatMetric(asRecord(result.population_summary).total_dataset_rows)} rows)
+                  </h3>
+                  <ul className="mt-1 space-y-1 text-xs text-slate-600">
+                    {(Array.isArray(asRecord(result.population_summary).partition_populations)
+                      ? asRecord(result.population_summary).partition_populations as unknown[]
+                      : []).map((entry, index) => {
+                      const item = asRecord(entry);
+                      const percentage = asNumber(item.percentage);
+                      return (
+                        <li key={`${String(item.label)}-${index}`}>
+                          {String(item.label ?? 'Unknown partition')}: {formatMetric(item.row_count)} rows;{' '}
+                          {formatPopulationShare(percentage, 'dataset')}
+                        </li>
+                      );
+                    })}
+                    <li>
+                      Unassigned: {formatMetric(asRecord(result.population_summary).unassigned_rows)} rows
+                    </li>
+                    <li>
+                      Outside selected pair: {formatMetric(asRecord(result.population_summary).outside_selected_rows)} rows
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </section>
+          )}
+
+            <section
+            aria-label="Target distribution"
             className="rounded-xl border border-slate-200 bg-white p-5"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Target / class distribution</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Target distribution</h2>
                 <p className="mt-1 text-xs text-slate-600">
                   {typeof target.column === 'string' ? `Configured target: ${target.column}` : 'No target is configured.'}
                   {' · '}Status: {statusLabel(target.status === 'analyzed'
@@ -491,7 +585,9 @@ export const PartitionDistributionPage: React.FC = () => {
                     <th className="p-2">Status</th>
                     <th className="p-2">Mean / TV difference</th>
                     <th className="p-2">PSI</th>
-                    <th className="p-2">KS p-value (approx.)</th>
+                    <th className="p-2" title="Exploratory approximate result; not adjusted for ties or multiple testing">
+                      Approximate KS p-value (exploratory)
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -521,7 +617,7 @@ export const PartitionDistributionPage: React.FC = () => {
             <summary className="cursor-pointer">Persisted comparison evidence</summary>
             <p className="mt-2">Recorded {formatDateTime(analysis.createdAt)} · Comparison ID {analysis.id}</p>
             <p>Source SHA-256: {String(result.source_file_sha256 ?? 'Unavailable')}</p>
-            <p className="mt-1">The current API returns the latest stored comparison for this dataset; it does not expose a paginated comparison-history list.</p>
+            <p className="mt-1">Partition membership is read from the configured source column. Record identity and membership lineage are not verified by this analysis.</p>
           </details>
         </>
       )}

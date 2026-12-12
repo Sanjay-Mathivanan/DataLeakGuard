@@ -202,3 +202,30 @@ class DockerWorker:
         except (ValueError, KeyError, TypeError):
             raise WorkerError("INVALID_WORKER_RESPONSE") from None
         return {**result, "execution": execution}
+
+    def discover(self, data, expected_sha256, fmt, architecture=None):
+        """Inspect runtime metadata inside the same isolated worker boundary."""
+        runtime = self.predict(data, expected_sha256, fmt, [], architecture)["runtime"]
+        if len(runtime["inputs"]) > 8 or len(runtime["outputs"]) > 32 or len(json.dumps(runtime)) > 32768:
+            raise WorkerError("SIGNATURE_LIMIT")
+        return {"signature": runtime}
+
+    def fit_linear(self, request):
+        payload = json.dumps({"operation": "fit_linear_v1", **request}, allow_nan=False).encode()
+        if len(payload) > 2 * 1024 * 1024:
+            raise WorkerError("TRAINING_INPUT_LIMIT")
+        raw, execution = self._execute(payload)
+        try:
+            result = json.loads(raw)
+            if (not isinstance(result, dict)
+                    or set(result) != {"status", "state", "torch", "numpy"}
+                    or not all(isinstance(result.get(key), str) and len(result[key]) <= 128
+                               for key in ("torch", "numpy"))
+                    or not isinstance(result.get("state"), str) or len(result["state"]) > 100_000):
+                raise ValueError()
+            data = base64.b64decode(result["state"], validate=True)
+            if not 0 < len(data) <= 65536 or result["status"] != "FITTED":
+                raise ValueError()
+            return data, {"execution": execution, "torch": result["torch"], "numpy": result["numpy"]}
+        except (KeyError, TypeError, ValueError):
+            raise WorkerError("INVALID_TRAINING_RESPONSE") from None

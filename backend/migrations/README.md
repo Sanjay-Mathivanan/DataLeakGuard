@@ -7,11 +7,44 @@ working directory. Backend pytest configuration is separate:
 `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` is mandatory, and API tests use
 private per-test temporary SQLite files.
 
-`backend/test.db` is a tracked file with uncertified historical contents. Do
-not use it as a test database or as a disposable migration-validation target.
-The original cause of its prior modification remains unknown. There is no
-Alembic or application-startup migration runner; migrations are explicit and
-must not run automatically at import or startup.
+`backend/test.db` is a tracked historical source and remains unchanged. It was
+read only for the owner-authorized recovery recorded in
+`update.d/2026-12-07-historical-data-recovery.md`; it must not be used as an
+application or test database, nor as a migration target. Recovery snapshots
+and the pre-recovery development DB backup are held outside the repository.
+There is no Alembic or application-startup migration runner; migrations are
+explicit and must not run automatically at import or startup.
+
+## Fresh local development database
+
+For this checkout, the persistent local development database is
+`backend/dataleakguard_dev.sqlite`. It now contains the recovered records plus
+one schema-only index reconciliation and invalidated session state. Do not
+rerun the fresh-database initializer against populated data; its intended use
+is a new empty development database. The one-time recovery did not use the
+historical migration scripts.
+
+For a fresh local development copy only, initialize it with the guarded,
+metadata-based utility from `backend/`:
+
+```powershell
+python .\init_dev_database.py --database C:/Users/sanja/my_project/dataleakguard-cv/backend/dataleakguard_dev.sqlite
+```
+
+The command accepts only that exact absolute target, imports the current
+registered ORM models, refuses symbolic-link targets, creates missing tables
+without dropping tables, and validates columns, primary/foreign keys, unique
+constraints, indexes, and foreign-key integrity. A complete existing schema is validated and left
+untouched. It refuses unrelated tables or populated incomplete schemas. It
+does not migrate historical records or run the explicit forward-only scripts
+below. If a pre-existing database has an incomplete or incompatible schema,
+stop and review it rather than trying to repair it with this initializer.
+
+Keep the database roles distinct: `backend/test.db` is protected historical
+data; `dataleakguard_dev.sqlite` is the persistent local development DB;
+automated tests require `DLCV_TEST_DATABASE_URL=sqlite:///:memory:` and use
+fixture-owned per-test databases; production must use its own operator-managed
+configuration. Do not copy or migrate records between these roles implicitly.
 
 ## Add repair operation metadata
 

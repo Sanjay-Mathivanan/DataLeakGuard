@@ -110,6 +110,65 @@ export const ReportDetailPage: React.FC = () => {
       )
     )
     : [];
+  const asRecord = (value: unknown): Record<string, unknown> => (
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : {}
+  );
+  const firstDatasetReport = datasetReports[0] ?? {};
+  const phaseEvidence = asRecord(firstDatasetReport.phase7_evidence);
+  const impactAnalysis = asRecord(phaseEvidence.impact_analysis);
+  const findingsEvidence = asRecord(impactAnalysis.findings);
+  const rowEvidence = asRecord(impactAnalysis.rows);
+  const qualityEvidence = asRecord(impactAnalysis.dataset_quality);
+  const partitionEvidence = asRecord(impactAnalysis.partition_impact);
+  const verificationEvidence = asRecord(phaseEvidence.leakage_verification);
+  const reportComparison = asRecord(snapshot.evaluation_comparison);
+  const comparisonEvidence = asRecord(reportComparison.comparison);
+  const compatibilityEvidence = asRecord(reportComparison.compatibility);
+  const matchedEvidence = asRecord(comparisonEvidence.matched_record_comparison);
+  const hasSeverityBreakdown = datasetReports.some(datasetReport => {
+    const leakage = asRecord(datasetReport.leakage);
+    const phase7 = asRecord(datasetReport.phase7_evidence);
+    const analysis = asRecord(phase7.impact_analysis);
+    const findings = asRecord(analysis.findings);
+    const counts = Object.keys(asRecord(leakage.severity_counts)).length
+      ? asRecord(leakage.severity_counts)
+      : asRecord(findings.by_severity);
+    return Object.keys(counts).length > 0;
+  });
+  const selectedEvaluationReferences = Array.isArray(snapshot.selected_evaluations)
+    ? snapshot.selected_evaluations.filter(
+      (value): value is Record<string, unknown> => (
+        value !== null && typeof value === 'object' && !Array.isArray(value)
+      )
+    )
+    : [];
+  const present = (value: unknown): string => {
+    if (value === null || value === undefined) return 'Unavailable';
+    if (typeof value === 'number') return Number.isFinite(value) ? value.toLocaleString() : 'Unavailable';
+    if (typeof value === 'string') return value || 'Unavailable';
+    return 'Evidence recorded';
+  };
+  const evidenceMetric = (label: string, value: unknown) => {
+    const metric = asRecord(value);
+    const raw = Object.hasOwn(metric, 'value') ? metric.value : value;
+    const status = typeof metric.status === 'string'
+      ? metric.status.replaceAll('_', ' ')
+      : raw === null || raw === undefined ? 'unavailable' : 'recorded';
+    const displayed = typeof raw === 'number' && Number.isFinite(raw)
+      && /rate|reduction|coverage/i.test(label) && raw >= 0 && raw <= 1
+      ? `${(raw * 100).toFixed(1)}%`
+      : present(raw);
+    return (
+      <div key={label} className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3">
+        <span className="block text-[10px] uppercase tracking-wide text-[var(--muted)]">{label}</span>
+        <span className="mt-1 block break-words text-sm font-semibold text-[var(--ink)]">{displayed}</span>
+        <span className="mt-1 block text-[10px] text-[var(--muted)]">{status}</span>
+        {typeof metric.reason === 'string' && <span className="mt-1 block text-[10px] text-[var(--muted)]">{metric.reason}</span>}
+      </div>
+    );
+  };
   const persistedSections = [
     ['profiling', 'Dataset profiling'],
     ['analysis', 'Leakage analysis and configuration'],
@@ -152,7 +211,7 @@ export const ReportDetailPage: React.FC = () => {
       </div>
 
       {/* Formal Report Document Canvas */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 shadow-xs space-y-8 print:border-none print:bg-white print:text-black">
+      <div className="bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)] rounded-2xl p-6 sm:p-10 shadow-xs space-y-8 print:border-none print:bg-white print:text-black">
         {/* Document Header */}
       <div className="border-b border-slate-200 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
@@ -165,7 +224,7 @@ export const ReportDetailPage: React.FC = () => {
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-right shrink-0">
-            <span className="text-[10px] uppercase font-mono text-slate-500 block">Recorded disposition</span>
+             <span className="text-[10px] uppercase font-mono text-slate-500 block">Evidence assessment</span>
             <div className="flex items-center justify-end gap-2 mt-1">
               <span className={`text-sm font-bold font-mono px-2.5 py-0.5 rounded ${
                 report.disposition === 'ACCEPT'
@@ -177,7 +236,7 @@ export const ReportDetailPage: React.FC = () => {
                 {report.disposition}
               </span>
             </div>
-            <span className="text-[10px] text-slate-500 font-mono block mt-1">Project-defined recommendation</span>
+             <span className="text-[10px] text-slate-500 font-mono block mt-1">No compliance or risk disposition is assigned by this snapshot</span>
           </div>
         </div>
         <p className="print:hidden rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] px-3 py-2 text-xs text-slate-600">
@@ -195,7 +254,7 @@ export const ReportDetailPage: React.FC = () => {
             <span className="font-semibold text-slate-900 mt-0.5 block truncate">{report.modelName}</span>
           </div>
           <div>
-            <span className="text-slate-500 block text-[10px] font-mono uppercase">Recorded recommendation</span>
+             <span className="text-slate-500 block text-[10px] font-mono uppercase">Assurance determination</span>
             <span className="font-mono font-bold text-slate-700 mt-0.5 block">{report.projectDefinedRisk}</span>
           </div>
           <div>
@@ -205,6 +264,127 @@ export const ReportDetailPage: React.FC = () => {
         </div>
 
       <WorkspaceViews label="Report views" views={[
+{title: "Assurance evidence", content: <>
+        {Object.keys(phaseEvidence).length === 0 ? (
+          <section className="state-panel state-neutral">
+            This historical report predates versioned Phase 7 evidence. Its stored snapshot is preserved; missing evidence is not reconstructed.
+          </section>
+        ) : (
+          <div className="space-y-5">
+            <section className="space-y-2">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--ink)]">Evidence scope</h2>
+              <p className="text-xs text-[var(--muted)]">
+                Dataset {present(asRecord(phaseEvidence.scope).dataset_id)} · Analysis snapshot {present(asRecord(phaseEvidence.impact_analysis_reference).analysis_id)} · {present(asRecord(phaseEvidence.impact_analysis_reference).created_at)}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {evidenceMetric('Original artifact SHA-256', asRecord(phaseEvidence.scope).original_artifact && asRecord(asRecord(phaseEvidence.scope).original_artifact).sha256)}
+                {evidenceMetric('Selected repaired artifact SHA-256', asRecord(phaseEvidence.scope).selected_repaired_artifact && asRecord(asRecord(phaseEvidence.scope).selected_repaired_artifact).sha256)}
+                {evidenceMetric('Selected repair operation', asRecord(phaseEvidence.scope).repair_operation_id)}
+                {evidenceMetric('Repair lineage status', asRecord(asRecord(phaseEvidence.scope).repair_lineage).status)}
+              </div>
+            </section>
+            <section className="space-y-2">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--ink)]">Leakage and remediation</h2>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {evidenceMetric('Persisted findings', findingsEvidence.persisted_total)}
+                {evidenceMetric('Workflow-recorded resolutions', findingsEvidence.recorded_resolved)}
+                {evidenceMetric('Independently verified resolutions', findingsEvidence.verified_resolved)}
+                {evidenceMetric('Residual scan findings', verificationEvidence.residual_findings)}
+                {evidenceMetric('Matched residual findings', findingsEvidence.verified_residual_count)}
+                {evidenceMetric('Newly introduced findings', verificationEvidence.newly_introduced_findings)}
+                {evidenceMetric('Comparable net finding reduction', verificationEvidence.comparable_net_finding_reduction_rate)}
+                {evidenceMetric('Unique affected rows', rowEvidence.unique_affected)}
+                {evidenceMetric('Verified removed rows', rowEvidence.removed_count)}
+                {evidenceMetric('Verified quarantined rows', rowEvidence.quarantined_count)}
+              </div>
+              <p className="text-[11px] text-[var(--muted)]">Recorded workflow outcomes and independently verified detector matches are separate. Quarantined rows may overlap removed rows. Zero supported findings does not prove absence of leakage.</p>
+              {Object.keys(verificationEvidence).length > 0 && (
+                <details className="rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] p-3">
+                  <summary className="cursor-pointer text-xs font-semibold">Aggregate detector verification and applicability</summary>
+                  <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-[10px] text-[var(--muted)]">{JSON.stringify({
+                    before_scan: verificationEvidence.before_scan,
+                    after_scan: verificationEvidence.after_scan,
+                    detector_changes: verificationEvidence.detector_changes,
+                    detector_finding_matches: verificationEvidence.detector_finding_matches,
+                    completed_at: verificationEvidence.completed_at,
+                  }, null, 2)}</pre>
+                </details>
+              )}
+            </section>
+            <section className="space-y-2">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--ink)]">Dataset quality and partitions</h2>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {evidenceMetric('Original records', rowEvidence.original_count)}
+                {evidenceMetric('Retained records', rowEvidence.retained_count)}
+                {evidenceMetric('Retention rate', rowEvidence.retention_rate)}
+                {evidenceMetric('Unique affected entities', rowEvidence.unique_affected_entities)}
+                {evidenceMetric('Quality evidence status', qualityEvidence.status)}
+                {evidenceMetric('Partition evidence status', partitionEvidence.status)}
+              </div>
+              <details className="rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] p-3">
+                <summary className="cursor-pointer text-xs font-semibold">Recorded quality and partition evidence</summary>
+                <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-[10px] text-[var(--muted)]">{JSON.stringify({ dataset_quality: qualityEvidence, partition_impact: partitionEvidence }, null, 2)}</pre>
+              </details>
+            </section>
+            <section className="space-y-2">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--ink)]">Scientific model comparison</h2>
+              {selectedEvaluationReferences.length > 0 && (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {selectedEvaluationReferences.map((evaluation, index) => (
+                    <article key={String(evaluation.evaluation_id ?? index)} className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3">
+                      <h3 className="break-all text-xs font-semibold text-[var(--ink)]">{String(evaluation.model_display_name ?? evaluation.model_artifact_id ?? 'Model identity unavailable')}</h3>
+                      <p className="mt-1 break-all text-[10px] text-[var(--muted)]">Evaluation {present(evaluation.evaluation_id)} · {present(evaluation.evaluation_origin)}</p>
+                      <p className="mt-1 text-[10px] text-[var(--muted)]">{present(evaluation.task_type)} · {present(evaluation.evaluated_samples)} evaluated records · {present(evaluation.created_at)}</p>
+                      <p className="mt-1 break-all text-[10px] text-[var(--muted)]">Model SHA-256: {present(evaluation.model_sha256)}</p>
+                      <details className="mt-2 rounded border border-[var(--line)] bg-[var(--surface-soft)] p-2">
+                        <summary className="cursor-pointer text-[10px] font-medium">Recorded metrics and source scope</summary>
+                        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[10px] text-[var(--muted)]">{JSON.stringify({
+                          metrics: evaluation.metrics,
+                          per_class_metrics: evaluation.per_class_metrics,
+                          confusion_matrix: evaluation.confusion_matrix,
+                          source_scope: evaluation.source_scope,
+                          split_protocol: evaluation.split_protocol,
+                          training_configuration: evaluation.training_configuration,
+                          prediction_level_evidence_status: evaluation.prediction_level_evidence_status,
+                        }, null, 2)}</pre>
+                      </details>
+                    </article>
+                  ))}
+                </div>
+              )}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {evidenceMetric('Compatibility', compatibilityEvidence.status ?? reportComparison.status)}
+                {evidenceMetric('Comparison purpose', comparisonEvidence.comparison_mode)}
+                {evidenceMetric('Population relationship', matchedEvidence.population_relationship)}
+                {evidenceMetric('Verified matched records', matchedEvidence.matched_record_count)}
+                {evidenceMetric('Baseline-only records', matchedEvidence.baseline_only_record_count)}
+                {evidenceMetric('Corrected-only records', matchedEvidence.corrected_only_record_count)}
+                {evidenceMetric('Performance assessment', matchedEvidence.performance_assessment)}
+              </div>
+              {Array.isArray(compatibilityEvidence.warnings) && compatibilityEvidence.warnings.map((warning, index) => (
+                <p key={index} className="text-xs text-[var(--muted)]">{String(warning)}</p>
+              ))}
+              {typeof compatibilityEvidence.status !== 'string' && typeof reportComparison.reason === 'string' && (
+                <p className="text-xs text-[var(--muted)]">{reportComparison.reason}</p>
+              )}
+              {Object.keys(comparisonEvidence).length > 0 && (
+                <details className="rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] p-3">
+                  <summary className="cursor-pointer text-xs font-semibold">Persisted aggregate metrics and permitted differences</summary>
+                  <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-[10px] text-[var(--muted)]">{JSON.stringify({
+                    baseline_metrics: comparisonEvidence.baseline_metrics ?? comparisonEvidence.baselineMetrics,
+                    corrected_metrics: comparisonEvidence.corrected_metrics ?? comparisonEvidence.correctedMetrics,
+                    metric_deltas: comparisonEvidence.metric_deltas ?? comparisonEvidence.metricDeltas,
+                    percentage_point_differences: comparisonEvidence.percentage_point_differences ?? comparisonEvidence.percentagePointDifferences,
+                    metric_directions: comparisonEvidence.metric_directions ?? comparisonEvidence.metricDirections,
+                    scientific_warnings: reportComparison.scientific_warnings,
+                  }, null, 2)}</pre>
+                </details>
+              )}
+            </section>
+            <p className="text-[11px] text-[var(--muted)]">This report is a historical evidence snapshot, not a regulatory certification. Descriptive comparisons do not establish improvement; matched-subset metrics apply only to the verified intersection and do not establish causality, statistical significance, or generalization.</p>
+          </div>
+        )}
+</>},
 {title: "Summary", content: <>
         {/* Section 1: Executive Summary */}
         <section className="space-y-2">
@@ -261,7 +441,9 @@ export const ReportDetailPage: React.FC = () => {
             <p className="pt-2 text-xs text-slate-600">Persisted impact counts are not available in this report.</p>
           )}
           <p className="text-[11px] text-slate-500">
-            Severity-level counts and full finding evidence are not included in this persisted report snapshot.
+            {hasSeverityBreakdown
+              ? 'Aggregate severity counts are shown in the saved dataset evidence; record-level descriptions are withheld.'
+              : 'A severity breakdown is unavailable in this historical snapshot. Missing evidence is not reconstructed.'}
           </p>
         </section>
 

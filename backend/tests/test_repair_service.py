@@ -304,7 +304,13 @@ def test_repair_idempotency(client, test_db):
     repair_result1 = response1.json()
     assert repair_result1["status"] == "completed"
     created_outputs = set(PROCESSED_DIR.iterdir()) - existing_outputs
-    assert created_outputs == {PROCESSED_DIR / repair_result1["output_file"]}
+    identity_filename = repair_result1["operation_metadata"][
+        "record_identity_evidence"
+    ]["filename"]
+    assert created_outputs == {
+        PROCESSED_DIR / repair_result1["output_file"],
+        PROCESSED_DIR / identity_filename,
+    }
 
     # Second repair on the same finding
     response2 = client.post(f"/api/v1/findings/{finding_id}/repair")

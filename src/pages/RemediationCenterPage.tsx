@@ -3,7 +3,7 @@ import { formatDateTime } from '../components/common/ListPagination';
 import { DatasetWorkflowNav } from '../components/dataset/DatasetWorkflowNav';
 import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -831,9 +831,25 @@ export function DetectorActionConfiguration({
   );
 }
 
+export const repairSourceModeLabel = (operationId: string): string => (
+  operationId ? 'Cumulative repair' : 'Independent repair'
+);
+
+export const withRepairSourceOperation = (
+  current: URLSearchParams,
+  operationId: string,
+): URLSearchParams => {
+  const next = new URLSearchParams(current);
+  if (operationId) next.set('source_operation_id', operationId);
+  else next.delete('source_operation_id');
+  return next;
+};
+
 export const RemediationCenterPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const previousDatasetId = useRef(id);
   const [dataset, setDataset] = useState<Dataset | null>(null);
   const [datasetSummary, setDatasetSummary] = useState<FindingCounts>(EMPTY_COUNTS);
   const [countsByDetector, setCountsByDetector] = useState<Record<string, FindingCounts>>({});
@@ -845,7 +861,9 @@ export const RemediationCenterPage: React.FC = () => {
   const [sourceArtifacts, setSourceArtifacts] = useState<RemediationPlanRecord[]>([]);
   const [sourceArtifactsTotal, setSourceArtifactsTotal] = useState(0);
   const [loadingSourceArtifacts, setLoadingSourceArtifacts] = useState(false);
-  const [repairSourceOperationId, setRepairSourceOperationId] = useState('');
+  const [repairSourceOperationId, setRepairSourceOperationId] = useState(
+    () => searchParams.get('source_operation_id') ?? '',
+  );
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historySkip, setHistorySkip] = useState(0);
   const [auditPage, setAuditPage] = useState<DatasetHistoryPage | null>(null);
@@ -858,6 +876,22 @@ export const RemediationCenterPage: React.FC = () => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [repairView, setRepairView] = useState(0);
+  const selectedSourceArtifact = sourceArtifacts.find(
+    (item) => item.id === repairSourceOperationId
+      && item.status === 'completed'
+      && Boolean(item.outputFilename),
+  );
+  const selectedSourceUnavailable = Boolean(
+    repairSourceOperationId && !selectedSourceArtifact,
+  );
+
+  const chooseRepairSource = (operationId: string) => {
+    setRepairSourceOperationId(operationId);
+    setPlan(null);
+    setConfirmed(false);
+    setActionError(null);
+    setSearchParams((current) => withRepairSourceOperation(current, operationId), { replace: true });
+  };
 
   const loadPageData = useCallback(async () => {
     if (!id) {
@@ -908,12 +942,23 @@ export const RemediationCenterPage: React.FC = () => {
   }, [loadPageData]);
 
   useEffect(() => {
+    setRepairSourceOperationId(searchParams.get('source_operation_id') ?? '');
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (previousDatasetId.current === id) return;
+    previousDatasetId.current = id;
     setRepairSourceOperationId('');
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete('source_operation_id');
+      return next;
+    }, { replace: true });
     setPlan(null);
     setConfirmed(false);
     setSourceArtifacts([]);
     setSourceArtifactsTotal(0);
-  }, [id]);
+  }, [id, setSearchParams]);
 
   const loadMoreSourceArtifacts = useCallback(async () => {
     if (!id || loadingSourceArtifacts || sourceArtifacts.length >= sourceArtifactsTotal) return;
@@ -1028,6 +1073,10 @@ export const RemediationCenterPage: React.FC = () => {
 
   const handlePreview = async () => {
     if (!id || busy) return;
+    if (selectedSourceUnavailable) {
+      setActionError('The selected repair source is not available in this dataset history. Load older artifacts or explicitly choose another source; the original upload will not be substituted.');
+      return;
+    }
     setBusy(true);
     setActionError(null);
     setConfirmed(false);
@@ -1078,6 +1127,8 @@ export const RemediationCenterPage: React.FC = () => {
         getDatasetHistoryPage(id, { skip: 0, limit: 8 }),
       ]);
       setHistory(refreshedPlans.items);
+      setSourceArtifacts(refreshedPlans.items);
+      setSourceArtifactsTotal(refreshedPlans.total);
       setHistoryTotal(refreshedPlans.total);
       setHistorySkip(0);
       setAuditPage(refreshedAudit);
@@ -1184,9 +1235,13 @@ export const RemediationCenterPage: React.FC = () => {
       </details>
       <section className="intelligence-panel flex flex-wrap items-end justify-between gap-3" aria-label="Repair source artifact">
         <div>
-          <label htmlFor="repair-source-artifact" className="text-sm font-semibold">Repair source</label>
+          <label htmlFor="repair-source-artifact" className="text-sm font-semibold">Current working source</label>
           <p className="mt-1 text-xs text-slate-600">
-            Choose the immutable upload or an earlier verified output. The selected artifact is the actual input for preview and execution.
+            {repairSourceModeLabel(repairSourceOperationId)}
+            {repairSourceOperationId
+              ? ` · operation ${repairSourceOperationId.slice(0, 12)}`
+              : ' · immutable original upload'}
+            {' '}The selected artifact is the actual input for preview and execution.
           </p>
         </div>
         <select
@@ -1195,12 +1250,16 @@ export const RemediationCenterPage: React.FC = () => {
           value={repairSourceOperationId}
           disabled={busy}
           onChange={(event) => {
-            setRepairSourceOperationId(event.target.value);
-            setPlan(null);
-            setConfirmed(false);
+            const nextSource = event.target.value;
+            if (!nextSource && repairSourceOperationId
+              && !window.confirm('Switch to an independent repair from the immutable original upload? Earlier repair changes will not be included in this branch.')) return;
+            chooseRepairSource(nextSource);
           }}
         >
-          <option value="">Original upload</option>
+          {selectedSourceUnavailable && (
+            <option value={repairSourceOperationId}>Selected source unavailable · blocked</option>
+          )}
+          <option value="">Independent · original upload</option>
           {sourceArtifacts.filter((item) => item.status === 'completed' && item.outputFilename).map((item) => (
             <option key={item.id} value={item.id}>
               {item.sourceOperationId
@@ -1209,6 +1268,16 @@ export const RemediationCenterPage: React.FC = () => {
             </option>
           ))}
         </select>
+        {selectedSourceUnavailable && (
+          <p role="alert" className="w-full rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+            This URL-selected source is not in the loaded verified history. Preview is blocked; load older artifacts or select an available source. The original upload will not be substituted.
+          </p>
+        )}
+        {selectedSourceArtifact && (
+          <p className="w-full text-xs text-slate-600">
+            Verified output selected · {selectedSourceArtifact.plan.expectedFinalRowCount.toLocaleString()} preview rows · SHA-256 {selectedSourceArtifact.outputFileSha256?.slice(0, 16) ?? 'unavailable'}
+          </p>
+        )}
         {sourceArtifacts.length < sourceArtifactsTotal && (
           <button
             type="button"
@@ -1269,7 +1338,7 @@ export const RemediationCenterPage: React.FC = () => {
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={clearAllSelections} disabled={plan?.status === 'previewed'} className="rounded-md border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40">Clear all selections</button>
-            <button type="button" onClick={() => void handlePreview()} disabled={busy || selectedFindingCount === 0 || plan?.status === 'previewed'}
+            <button type="button" onClick={() => void handlePreview()} disabled={busy || selectedSourceUnavailable || selectedFindingCount === 0 || plan?.status === 'previewed'}
               className="flex items-center gap-2 rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40 button-primary">
               {busy ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Wrench className="h-4 w-4" />}
               Preview selected actions
@@ -1376,7 +1445,7 @@ export const RemediationCenterPage: React.FC = () => {
                 <label className="flex items-start gap-2 text-xs text-slate-700">
                   <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5" />
                   <span>
-                    I reviewed the current preview (digest <code className="break-all">{plan.plan.previewDigest}</code>) and explicitly confirm generation of a separate output from the unchanged original dataset.
+                    I reviewed the current preview (digest <code className="break-all">{plan.plan.previewDigest}</code>) and confirm a separate output from the exact {plan.sourceOperationId ? 'selected verified repair artifact' : 'immutable original upload'}.
                   </span>
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -1411,6 +1480,20 @@ export const RemediationCenterPage: React.FC = () => {
                       </button>
                     );
                   })}
+                  {plan.status === 'completed' && plan.outputFilename && plan.outputFileSha256 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelections({});
+                        chooseRepairSource(plan.id);
+                        setRepairView(0);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white"
+                    >
+                      Continue repairing this output
+                    </button>
+                  )}
                 </div>
                 {plan.plan.missingValueCountsBefore && plan.plan.missingValueCountsAfter && (
                   <details className="rounded-lg border border-slate-200 bg-white p-3">

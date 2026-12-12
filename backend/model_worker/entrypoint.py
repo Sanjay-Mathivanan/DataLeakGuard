@@ -14,6 +14,11 @@ def main():
     if len(raw) > MAX_REQUEST:
         raise ValueError("request_size")
     request = json.loads(raw)
+    if request.get("operation") == "fit_linear_v1":
+        sys.path.insert(0, "/worker")
+        from controlled_fit import fit
+        sys.stdout.buffer.write(fit(request))
+        return
     data = base64.b64decode(request["artifact"], validate=True)
     if len(data) > 100 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != request["sha256"]:
         raise ValueError("artifact_integrity")

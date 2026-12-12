@@ -1,5 +1,5 @@
 import { WorkspaceViews } from '../components/common/WorkspaceViews';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   GitCompare,
   AlertTriangle,
@@ -28,6 +28,55 @@ import { Dataset } from '../types';
 import { DistributionShift } from '../types';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { CardSkeleton } from '../components/common/LoadingSkeleton';
+import { LatestRequestGeneration, settleLatestRequest } from './latestRequest';
+
+export const DistributionComparisonControls: React.FC<{
+  datasets: Dataset[];
+  referenceId: string;
+  comparisonId: string;
+  isComparing: boolean;
+  onReferenceChange: (value: string) => void;
+  onComparisonChange: (value: string) => void;
+  onCompare: () => void;
+}> = ({
+  datasets,
+  referenceId,
+  comparisonId,
+  isComparing,
+  onReferenceChange,
+  onComparisonChange,
+  onCompare,
+}) => (
+  <section aria-label="Create distribution comparison" className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+    <label className="min-w-56 flex-1 text-xs font-medium text-slate-700">
+      Reference dataset
+      <select aria-label="Reference dataset" value={referenceId}
+        onChange={(event) => onReferenceChange(event.target.value)}
+        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        <option value="">Select a reference dataset</option>
+        {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
+      </select>
+    </label>
+    <label className="min-w-56 flex-1 text-xs font-medium text-slate-700">
+      Comparison dataset
+      <select aria-label="Comparison dataset" value={comparisonId}
+        onChange={(event) => onComparisonChange(event.target.value)}
+        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        <option value="">Select a comparison dataset</option>
+        {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
+      </select>
+    </label>
+    <button type="button"
+      disabled={!referenceId || !comparisonId || referenceId === comparisonId || isComparing}
+      onClick={onCompare}
+      className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">
+      {isComparing ? 'Comparing…' : 'Compare datasets'}
+    </button>
+    <p className="basis-full text-xs text-slate-500">
+      Comparisons use the selected datasets’ current registered source files. Missing or incompatible features remain unavailable.
+    </p>
+  </section>
+);
 
 export const DistributionShiftPage: React.FC = () => {
   const [shiftData, setShiftData] = useState<DistributionShift | null>(null);
@@ -40,42 +89,108 @@ export const DistributionShiftPage: React.FC = () => {
   const [comparisonHistory, setComparisonHistory] = useState<DistributionComparisonRecord[]>([]);
   const [historySkip, setHistorySkip] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const historyGeneration = useRef(new LatestRequestGeneration());
+  const comparisonGeneration = useRef(new LatestRequestGeneration());
   const historyLimit = 10;
 
   useEffect(() => {
+    let active = true;
     async function load() {
       try {
         const ownedDatasets = await getDatasets();
+        if (!active) return;
         setDatasets(ownedDatasets);
         setReferenceId((current) => current || ownedDatasets[0]?.id || '');
         setComparisonId((current) => current || ownedDatasets[1]?.id || ownedDatasets[0]?.id || '');
-        try {
-          const history = await getDistributionComparisonHistory({ limit: historyLimit });
-          setComparisonHistory(history);
-          if (history[0]) setShiftData(mapDistributionComparisonRecord(history[0]));
-          else throw new Error('No persisted distribution comparison is available yet.');
-        } catch (loadError) {
-          setErrorMessage(loadError instanceof Error ? loadError.message : 'No comparison is available yet.');
-        }
+        const history = await getDistributionComparisonHistory({ limit: historyLimit });
+        if (!active) return;
+        setComparisonHistory(history);
+        if (history[0]) setShiftData(mapDistributionComparisonRecord(history[0]));
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
-    load();
+    void load().catch((loadError) => {
+      if (active) {
+        setErrorMessage(loadError instanceof Error ? loadError.message : 'Could not load distribution comparisons.');
+      }
+    });
+    return () => {
+      active = false;
+      historyGeneration.current.invalidate();
+      comparisonGeneration.current.invalidate();
+    };
   }, []);
 
   async function loadHistoryPage(skip: number) {
+    const generation = historyGeneration.current.begin();
     setHistoryLoading(true);
     try {
       const history = await getDistributionComparisonHistory({ skip, limit: historyLimit });
+      if (!historyGeneration.current.isCurrent(generation)) return;
       setComparisonHistory(history);
       setHistorySkip(skip);
     } catch (loadError) {
-      setErrorMessage(loadError instanceof Error ? loadError.message : 'Could not load comparison history.');
+      if (historyGeneration.current.isCurrent(generation)) {
+        setErrorMessage(loadError instanceof Error ? loadError.message : 'Could not load comparison history.');
+      }
     } finally {
-      setHistoryLoading(false);
+      if (historyGeneration.current.isCurrent(generation)) setHistoryLoading(false);
     }
   }
+
+  async function runComparison() {
+    if (!referenceId || !comparisonId || referenceId === comparisonId || isComparing) return;
+    const generation = comparisonGeneration.current.begin();
+    const selectedReference = referenceId;
+    const selectedComparison = comparisonId;
+    setIsComparing(true);
+    setErrorMessage(null);
+    await settleLatestRequest(
+      comparisonGeneration.current,
+      generation,
+      async () => {
+        const created = await createDistributionComparison(selectedReference, selectedComparison);
+        const history = await getDistributionComparisonHistory({ limit: historyLimit });
+        return { created, history };
+      },
+      {
+        onSuccess: ({ created, history }) => {
+          setComparisonHistory([
+            created,
+            ...history.filter((item) => item.id !== created.id),
+          ].slice(0, historyLimit));
+          setHistorySkip(0);
+          setShiftData(mapDistributionComparisonRecord(created));
+        },
+        onError: (comparisonError) => {
+          setErrorMessage(comparisonError instanceof Error
+            ? comparisonError.message : 'Could not compare datasets.');
+        },
+        onSettled: () => setIsComparing(false),
+      }
+    );
+  }
+
+  const comparisonControls = (
+    <DistributionComparisonControls
+      datasets={datasets}
+      referenceId={referenceId}
+      comparisonId={comparisonId}
+      isComparing={isComparing}
+      onReferenceChange={(value) => {
+        comparisonGeneration.current.invalidate();
+        setIsComparing(false);
+        setReferenceId(value);
+      }}
+      onComparisonChange={(value) => {
+        comparisonGeneration.current.invalidate();
+        setIsComparing(false);
+        setComparisonId(value);
+      }}
+      onCompare={() => void runComparison()}
+    />
+  );
 
   if (loading) {
     return (
@@ -90,48 +205,27 @@ export const DistributionShiftPage: React.FC = () => {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold text-slate-900">Distribution shift</h1>
-        <p className="text-sm text-slate-600">{errorMessage ?? 'Create a comparison between two owned datasets.'}</p>
-        <div className="flex flex-wrap gap-3">
-          <select aria-label="Reference dataset" value={referenceId} onChange={(event) => setReferenceId(event.target.value)} className="border rounded-lg px-3 py-2 text-sm">
-            <option value="">Reference dataset</option>
-            {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
-          </select>
-          <select aria-label="Comparison dataset" value={comparisonId} onChange={(event) => setComparisonId(event.target.value)} className="border rounded-lg px-3 py-2 text-sm">
-            <option value="">Current dataset</option>
-            {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
-          </select>
-          <button
-            disabled={!referenceId || !comparisonId || referenceId === comparisonId || isComparing}
-            onClick={async () => {
-              setIsComparing(true);
-              try {
-                await createDistributionComparison(referenceId, comparisonId);
-                const history = await getDistributionComparisonHistory({ limit: historyLimit });
-                setComparisonHistory(history);
-                setHistorySkip(0);
-                if (history[0]) setShiftData(mapDistributionComparisonRecord(history[0]));
-                setErrorMessage(null);
-              } catch (comparisonError) {
-                setErrorMessage(comparisonError instanceof Error ? comparisonError.message : 'Could not compare datasets.');
-              } finally {
-                setIsComparing(false);
-              }
-            }}
-            className="px-4 py-2 rounded-lg bg-blue-700 text-white text-sm disabled:opacity-50 button-primary"
-          >
-            {isComparing ? 'Comparing...' : 'Compare datasets'}
-          </button>
-        </div>
+        {errorMessage && <p role="alert" className="text-sm text-rose-700">{errorMessage}</p>}
+        {comparisonControls}
       </div>
     );
   }
 
   // Class Balance Comparison Chart Data
   // PSI chart contains persisted numeric PSI values only.
-  const featureData = shiftData.featureShifts.filter((f) => f.metricKind === 'PSI').map((f) => ({
+  const featureData = shiftData.featureShifts.filter((f) => (
+    f.metricKind === 'PSI' && typeof f.driftScore === 'number'
+  )).map((f) => ({
     name: f.featureName,
-    psi: f.driftScore
+    psi: f.driftScore as number
   }));
+  const provenance = shiftData.provenance ?? {};
+  const referencePopulationSize = provenance.reference_population_size;
+  const comparisonPopulationSize = provenance.comparison_population_size;
+  const referenceName = datasets.find((dataset) => dataset.id === shiftData.referenceDatasetId)?.name
+    ?? shortIdentifier(shiftData.referenceDatasetId);
+  const comparisonName = datasets.find((dataset) => dataset.id === shiftData.currentDatasetId)?.name
+    ?? shortIdentifier(shiftData.currentDatasetId);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -145,7 +239,7 @@ export const DistributionShiftPage: React.FC = () => {
             Distribution Comparison
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Review persisted per-feature PSI and categorical distribution deltas. Other drift measures are unavailable.
+            Review the selected feature measurements. Missing, incompatible, unsupported, and insufficient metrics remain explicitly unavailable.
           </p>
         </div>
 
@@ -154,10 +248,13 @@ export const DistributionShiftPage: React.FC = () => {
         </div>
       </div>
 
+      {comparisonControls}
+      {errorMessage && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{errorMessage}</p>}
+
       <div className="p-5 rounded-xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-            {shiftData.featureShifts.length.toLocaleString()} features with recorded metrics
+            {shiftData.featureShifts.filter((feature) => feature.driftScore !== null).length.toLocaleString()} measured feature metrics
           </span>
           <h2 className="text-xl font-bold text-slate-900 mt-1">
             {shiftData.psiScore == null
@@ -165,30 +262,46 @@ export const DistributionShiftPage: React.FC = () => {
               : `Mean numeric-column PSI: ${shiftData.psiScore.toFixed(3)}`}
           </h2>
           <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
-            Comparing owned reference dataset <strong className="text-slate-900">{shiftData.referenceDatasetId}</strong> against{' '}
-            owned comparison dataset <strong className="text-slate-900">{shiftData.currentDatasetId}</strong>.
+            Reference dataset <strong className="text-slate-900">{referenceName}</strong>
+            {typeof referencePopulationSize === 'number' && ` (${referencePopulationSize.toLocaleString()} rows)`}
+            {' '}versus comparison dataset <strong className="text-slate-900">{comparisonName}</strong>
+            {typeof comparisonPopulationSize === 'number' && ` (${comparisonPopulationSize.toLocaleString()} rows)`}.
           </p>
         </div>
 
         <div className="flex items-center gap-4 shrink-0 bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-xs">
           <div>
             <span className="text-slate-500 block text-[10px]">Wasserstein Dist</span>
-            <span className="font-bold text-slate-800 tabular-nums">{shiftData.wassersteinDistance == null ? 'Not available' : shiftData.wassersteinDistance.toFixed(3)}</span>
+                <span className="font-bold text-slate-800 tabular-nums">{shiftData.wassersteinDistance == null ? 'Not measured' : shiftData.wassersteinDistance.toFixed(3)}</span>
           </div>
           <div className="w-px h-8 bg-slate-200" />
           <div>
             <span className="text-slate-500 block text-[10px]">OOD Outlier Rate</span>
-            <span className="font-bold text-slate-700 tabular-nums">{shiftData.oodRate == null ? 'Not available' : `${shiftData.oodRate}%`}</span>
+            <span className="font-bold text-slate-700 tabular-nums">{shiftData.oodRate == null ? 'Not measured' : `${shiftData.oodRate}%`}</span>
           </div>
         </div>
       </div>
+
+      <details className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-600">
+        <summary className="cursor-pointer font-medium text-slate-800">Source and measurement provenance</summary>
+        <p className="mt-2">
+          {provenance.status === 'verified_when_measured'
+            ? 'Both registered source hashes were verified before and after analysis.'
+            : 'This historical comparison has no captured source-hash provenance.'}
+        </p>
+        {typeof provenance.reference_source_sha256 === 'string'
+          && <p className="mt-1 break-all">Reference SHA-256: {provenance.reference_source_sha256}</p>}
+        {typeof provenance.comparison_source_sha256 === 'string'
+          && <p className="mt-1 break-all">Comparison SHA-256: {provenance.comparison_source_sha256}</p>}
+        <p className="mt-1">Numeric PSI uses pooled empirical-quantile bins with proportion smoothing; categorical delta is total variation.</p>
+      </details>
 
       {/* Mandatory Explanation Box */}
       <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex items-start gap-2.5 text-xs text-slate-600 shadow-xs">
         <Info className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
           <strong className="text-slate-800">Interpretation Guidance:</strong>{' '}
-          Distribution shift may result from legitimate operational changes, demographic trends, or sensor variations, and does not by itself prove malicious manipulation or model degradation.
+            PSI and categorical total-variation measurements are descriptive. Distribution shift does not establish leakage, causality, concept drift, model degradation, or production failure. A zero score is not a leakage-free certification.
         </p>
       </div>
 
@@ -260,7 +373,7 @@ export const DistributionShiftPage: React.FC = () => {
                     {f.featureName}
                   </td>
                   <td className="px-5 py-3 font-mono tabular-nums font-bold text-slate-800">
-                    {f.metricKind}: {f.driftScore.toFixed(3)}
+                    {f.driftScore === null ? 'Not measured' : `${f.metricKind}: ${f.driftScore.toFixed(3)}`}
                   </td>
                   <td className="px-5 py-3 font-mono tabular-nums text-slate-500">
                     {f.threshold == null ? 'Not configured' : f.threshold.toFixed(2)}
@@ -269,7 +382,9 @@ export const DistributionShiftPage: React.FC = () => {
                     <StatusBadge status={f.status} size="sm" />
                   </td>
                   <td className="px-5 py-3 text-right text-slate-600 text-[11px]">
-                    No threshold-based classification is configured for this metric.
+                    {f.reason ?? (shiftData.provenance?.status === 'historical_provenance_unavailable'
+                      ? 'Historical source hashes were not captured.'
+                      : 'Descriptive comparison only; no threshold classification is configured.')}
                   </td>
                 </tr>
               ))}
@@ -298,7 +413,7 @@ export const DistributionShiftPage: React.FC = () => {
                 >
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium text-slate-900">
-                      {(datasets.find((dataset) => dataset.id === item.referenceDatasetId)?.name ?? shortIdentifier(item.referenceDatasetId))}
+                    {(datasets.find((dataset) => dataset.id === item.referenceDatasetId)?.name ?? shortIdentifier(item.referenceDatasetId))}
                       {' → '}
                       {(datasets.find((dataset) => dataset.id === item.comparisonDatasetId)?.name ?? shortIdentifier(item.comparisonDatasetId))}
                     </span>
@@ -313,8 +428,8 @@ export const DistributionShiftPage: React.FC = () => {
           </ul>
         )}
         <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3">
-          <span className="text-xs text-slate-500">
-            {historySkip + 1}–{historySkip + comparisonHistory.length} · newest first
+            <span className="text-xs text-slate-500">
+            {comparisonHistory.length === 0 ? 'No recorded comparisons' : `${historySkip + 1}–${historySkip + comparisonHistory.length} · newest first`}
           </span>
           <div className="flex gap-2">
             <button type="button" className="button-secondary text-xs" disabled={historySkip === 0 || historyLoading} onClick={() => void loadHistoryPage(Math.max(0, historySkip - historyLimit))}>Previous</button>

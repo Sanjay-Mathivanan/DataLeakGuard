@@ -57,3 +57,14 @@ No dependencies were added. No backend, database, authentication contract, crypt
 - Preserved LoginPage, RegisterPage, AuthFrame, routes, API contracts, and backend/database/security logic. No dependencies changed.
 - Verification: npm test could not run assertions: Node v26.13.1 failed test-file initialization with uv_os_get_passwd / ENOMEM (23 files failed at initialization). npm run lint passed. npm run build passed to the temporary phase1-final output directory. No browser or rendered visual verification was performed.
 - Remaining: manual design review pending; full Findings/Reports redesign is deferred. Distribution comparison HTTP 500 and the group-aware versus chronological repair limitation remain unresolved.
+
+## Phase 7C workspace design reuse — December 8, 2026
+
+Impact Analysis was integrated as a route-local extension of the existing
+workspace tokens and shell rather than a new design system. It uses semantic
+surface, text, border, focus and chart tokens, including the persisted
+light/dark theme; it does not add a light-only page canvas or another theme
+preference. Responsive cards/tables and native keyboard-focusable controls
+were implemented. Manual visual inspection in both themes, responsive
+breakpoints and owner design approval remain outstanding; automated build
+success is not visual acceptance.

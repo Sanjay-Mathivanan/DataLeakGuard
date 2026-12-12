@@ -624,6 +624,28 @@ After fixes, update these mandatory files:
 
 *End of Frontend Audit Report*
 
+## Impact API compatibility addendum — December 8, 2026
+
+`GET /api/v1/impact-metrics/{dataset_id}` retains the legacy `metrics` object
+consumed by `ImpactAnalysisPage` and adds a backend-generated
+`analysis.schema_version: "1.0"` object plus persisted model-evaluation
+references. No frontend source/type change was part of the Phase 7A/7B
+backend increment. The current page does not render the advanced contract;
+Phase 7C must consume actual status/value/reason fields and must not
+reinterpret unavailable values as zero. Focused backend API/service tests
+passed 27 cases; no browser test was performed.
+
+## Selected repair impact API addendum — December 8, 2026
+
+The backend supports optional `repair_operation_id` on the impact GET route
+and existing impact POST schema. A verified selection returns artifact-backed
+row counts/retention and descriptive schema, missingness, and duplicate
+changes. The existing page and types were not changed and do not render these
+fields. Phase 7C must pass an explicitly selected operation and render value,
+status, evidence, and unavailable reason without treating unavailable as
+zero; net row change must remain distinct from exact removed identities.
+Focused backend validation passed 28 tests; no frontend or browser tests ran.
+
 ---
 
 ## Frontend Audit Recheck — 2026-12-01
@@ -690,3 +712,72 @@ Current frontend tests: **109 passed**, including configuration and API
 contract cases; `npm run lint` / `tsc --noEmit` passed; production build
 passed (2,285 modules). Node 26 required a temporary `os.userInfo()` preload
 for unit tests; it was removed after testing. No browser/E2E tests were run.
+
+## Phase 7C Impact Analysis integration recheck — December 8, 2026
+
+The current `ImpactAnalysisPage` consumes the legacy impact totals and the
+versioned backend `analysis` payload. It sends optional selected repair scope
+to `GET /api/v1/impact-metrics/{dataset_id}?repair_operation_id=…`; verification
+is an explicit POST to `/api/v1/impact-metrics/{dataset_id}/verify` with the
+selected operation ID. Completed repair outputs are selected from the
+existing dataset operation-history API. Model evaluations are fetched using
+the existing dataset filter and bounded `skip=0&limit=100`; comparisons use
+the existing purpose-aware comparison endpoint and supported modes.
+
+The workspace has Overview, Leakage impact, Dataset quality, Partition
+impact, Model performance, and Impact history sections. It preserves arbitrary
+partition/detector labels, renders status-qualified measurements, and does
+not expose prediction/target/identity sidecars. A mapper correction accepts
+the backend's `MATCHED_COMPARISON_UNAVAILABLE` status and preserves
+comparison warnings and matched population summaries. History accurately
+states that the GET contract supplies only the latest snapshot, not a
+paginated analysis history.
+
+Focused selection: **66 passed, 0 failed, 0 skipped** across API, existing
+impact-chart and new evidence-value tests. `npm run lint` (`tsc --noEmit`)
+passed; production build passed (2,298 modules). No browser E2E or manual
+visual review was performed. Phase 7C remains pending owner visual
+acceptance; Phase 7A/7B backend qualifications are not changed by this UI.
+
+
+## Phase 7D Assurance Report integration ? December 8, 2026
+
+The report UI supports explicit dataset, repair-operation and evaluation scope, report creation and stored evidence summaries. Impact scope can be carried to report generation. Legacy snapshots remain renderable; missing values are not converted to zero. Existing history and export actions remain available. The frontend does not submit private sidecars or elevate client metrics to verified evidence.
+
+Focused frontend API/component checks: **60 passed, 0 skipped**. TypeScript and Vite production build passed (2,298 modules). No browser E2E, keyboard/responsive manual review or visual export inspection was performed; owner acceptance remains outstanding.
+
+
+## Phase 7E comparison/report integration recheck — December 9, 2026
+
+The comparison mapper now supports all seven implemented purposes and valid omitted/null optional compatibility arrays while still rejecting malformed statuses and evidence. Reasons, warnings, population relationship and matched-subset evidence are preserved. Impact/report presentation distinguishes verified outcomes from recorded findings and independent scan totals; ratios are formatted without changing canonical JSON values, and missing metrics remain unavailable. Server-side privacy projection is applied before report reads/exports.
+
+Focused API/workspace/comparison tests passed **67/67**; `npm run lint` (`tsc --noEmit`) and the 2,298-module production build passed. No dedicated `ReportsPage`/`ReportDetailPage` component tests exist. Browser E2E was not run because the checked-in fixture registers a user and uploads a dataset against a local backend whose database and artifact roots were not confirmed isolated. User-reported responsive/visual acceptance was not independently repeated. Phase 7C/7D are **READY FOR MANUAL VERIFICATION**; Phase 7E remains **PARTIALLY READY** pending safe browser/owner retest.
+
+### Phase 7F continuation
+
+Impact Analysis maps detector-scoped measurement, applicability, execution and comparison states instead of filling detector rows from aggregate totals. Measured zero remains distinct from unavailable; missing identity comparison does not become a resolution claim. Focused frontend tests previously passed **74/74**, and TypeScript/build passed earlier. A later rerun failed at Node startup with `uv_os_get_passwd returned ENOMEM`, before test code ran. Browser E2E and accessibility/responsive reinspection were not performed. Phase 7F remains **PARTIALLY READY**.
+
+## Distribution Shift and Partition Comparison — December 10, 2026
+
+`DistributionShiftPage` now keeps reference/comparison selectors available after a result exists, displays dataset names and measured population sizes, carries source provenance, distinguishes measured zero from unavailable values, and lists reasons for absent/incompatible/unsupported metrics. History creation and pagination use generation guards so stale asynchronous responses are ignored. `PartitionDistributionPage` now preserves null chart percentages instead of plotting missing values at zero, distinguishes review-threshold flags from statistical significance, discloses the descriptive/membership limitations, and invalidates an in-flight comparison when dataset or partition selections change.
+
+Frontend contracts accept legacy numeric/categorical metrics and the new explicit unavailable state. API tests verify zero PSI, unavailable metrics, captured provenance, and creation mapping. Dedicated controls and partition chart helpers have tests. Current focused command (`node --import tsx --test src/services/api.test.ts src/pages/DistributionShiftPage.test.tsx src/pages/PartitionDistributionPage.test.ts`) passed **64/64**. `npm run lint` passed; production Vite build transformed 2,298 modules.
+
+The full `npm test` run executed 142 tests: 141 passed and one unrelated existing `FindingEvidencePanel.test.tsx` string-expectation failed; the component/test were not changed. No browser E2E or manual keyboard, screen-reader, light/dark-mode, 390/768/1024/1440px, chart visual, or mobile/tablet inspection was done because current Playwright fixtures target a backend with unverified persistent storage. Accessibility/responsive claims are therefore **not verified**, and frontend module readiness is **PARTIALLY READY**.
+
+### Distribution Shift acceptance retest — December 11, 2026
+
+## Partition Comparison acceptance recheck — December 11, 2026
+
+`PartitionDistributionPage` keeps dataset selection, uses datalist-backed inputs for observed reference/comparison labels, disables identical/empty selections, shows the configured split column and observed partition counts, and maps persisted feature/target data into descriptive charts and a measurement table. Category percentages are supplied by the backend and remain `null` when unavailable; they are not coerced to zero. The page discloses that record identity, reassignment, leakage, causality and model impact are not verified.
+
+Selection changes already invalidate an in-flight request. This acceptance added `src/pages/latestRequest.ts`, used by the page for generation-aware completion and unmount invalidation. Deterministic deferred-promise tests cover older-success-after-newer-success, stale failures/successes and explicit invalidation. Automated tests validate exact labels as strings and preserve category chart values. They do not verify actual browser rendering, keyboard traversal, responsive layout, contrast, or screen-reader behavior.
+
+Focused test command including partition component/API and Distribution Shift regressions: `rtk proxy node --import tsx --test src/pages/PartitionDistributionPage.test.ts src/services/api.test.ts src/pages/DistributionShiftPage.test.tsx` — **67 passed**. TypeScript passed; build passed with 2,299 modules transformed. Full frontend suite: **144 passed, 1 failed** due to the unrelated existing `FindingEvidencePanel` expectation mismatch. Browser E2E was intentionally not run.
+
+Target output presentation follows numeric/categorical profile kind and does not express explicit classification/regression task semantics. Overall partition UI acceptance remains partial pending actual visual/accessibility/browser validation.
+
+Targeted API/page tests were rerun: **64 passed**. The control tests confirm both dataset selectors render and same-dataset selection disables comparison; the API mapper tests cover measured zero, unavailable metrics, history and provenance. This is not an interactive browser test and does not exercise delayed response ordering in a rendered page. Full frontend suite: **141 passed, 1 unrelated existing FindingEvidencePanel assertion failed**. TypeScript and production build passed. Browser E2E was excluded; selector interaction, charts, 390/768/1024/1440px layout, keyboard/screen-reader, focus, and light/dark visual acceptance remain unverified.
+## Comparison closure retest — December 11, 2026
+
+The prior FindingEvidencePanel assertion failure was an outdated test expectation: no evidence object and an evidence object with missing fields are distinct states. The test now asserts both semantics, and the full frontend suite passes 148/148. Distribution Shift uses generation-scoped comparison completion with deferred-promise stale success/failure/invalidation tests; Partition Comparison formatting labels full-dataset versus selected-pair denominators and preserves null as unavailable. These are Node component-contract tests, not DOM-mounted lifecycle or browser E2E evidence. TypeScript and the 2,299-module production build pass.

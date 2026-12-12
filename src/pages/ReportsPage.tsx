@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Plus,
@@ -8,7 +8,11 @@ import {
   Search,
 } from 'lucide-react';
 import { AssuranceReport, Dataset } from '../types';
-import { getDatasets, getReports, deleteReport, downloadReport, generateAssuranceReport } from '../services/api';
+import {
+  getDatasets, getReports, deleteReport, downloadReport, generateAssuranceReport,
+  getDatasetOperationHistory, getModelEvaluations,
+  AssuranceComparisonMode,
+} from '../services/api';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { TableSkeleton } from '../components/common/LoadingSkeleton';
@@ -16,13 +20,48 @@ import { useToast } from '../context/ToastContext';
 import { CopyableId, formatDateTime, ListPagination } from '../components/common/ListPagination';
 import { RecordActions } from '../components/common/RecordActions';
 
+function savedEvidenceScope(report: AssuranceReport): string | null {
+  const snapshot = report.persistedContent?.snapshot;
+  const scope = snapshot?.scope && typeof snapshot.scope === 'object'
+    ? snapshot.scope as Record<string, unknown>
+    : {};
+  const repairId = typeof scope.repair_operation_id === 'string'
+    ? scope.repair_operation_id
+    : undefined;
+  const comparisonMode = typeof scope.comparison_mode === 'string'
+    ? scope.comparison_mode.replaceAll('_', ' ')
+    : undefined;
+  const selected = [
+    repairId ? `Repair ${repairId.slice(0, 12)}` : undefined,
+    comparisonMode ? `Comparison: ${comparisonMode}` : undefined,
+  ].filter((value): value is string => Boolean(value));
+  return selected.length ? selected.join(' · ') : null;
+}
+
 export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
   const { success, error } = useToast();
 
   const [reports, setReports] = useState<AssuranceReport[]>([]);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
-  const [selectedDatasetId, setSelectedDatasetId] = useState('');
+  const initialScope = new URLSearchParams(window.location.search);
+  const supportedComparisonModes: AssuranceComparisonMode[] = [
+    'strict_identical_population', 'verified_matched_record', 'remediation_impact',
+    'retraining_impact', 'model_versus_model', 'partition_impact', 'descriptive',
+  ];
+  const requestedComparisonMode = initialScope.get('comparison_mode');
+  const [selectedDatasetId, setSelectedDatasetId] = useState(initialScope.get('dataset_id') ?? '');
+  const [operations, setOperations] = useState<Awaited<ReturnType<typeof getDatasetOperationHistory>>>([]);
+  const [evaluations, setEvaluations] = useState<Awaited<ReturnType<typeof getModelEvaluations>>>([]);
+  const [selectedRepairId, setSelectedRepairId] = useState(initialScope.get('repair_operation_id') ?? '');
+  const [baselineEvaluationId, setBaselineEvaluationId] = useState(initialScope.get('baseline_evaluation_id') ?? '');
+  const [correctedEvaluationId, setCorrectedEvaluationId] = useState(initialScope.get('corrected_evaluation_id') ?? '');
+  const [comparisonMode, setComparisonMode] = useState<AssuranceComparisonMode>(
+    supportedComparisonModes.includes(requestedComparisonMode as AssuranceComparisonMode)
+      ? requestedComparisonMode as AssuranceComparisonMode
+      : 'strict_identical_population',
+  );
+  const [scopeLoadError, setScopeLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [datasetLoadError, setDatasetLoadError] = useState('');
@@ -31,6 +70,7 @@ export const ReportsPage: React.FC = () => {
   const pageSize = 10;
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const generationInFlight = useRef(false);
   const [dispositionFilter, setDispositionFilter] = useState('all');
 
   const fetchReports = async () => {
@@ -53,11 +93,56 @@ export const ReportsPage: React.FC = () => {
     fetchReports();
   }, []);
 
+  useEffect(() => {
+    setOperations([]);
+    setEvaluations([]);
+    setSelectedRepairId('');
+    setBaselineEvaluationId('');
+    setCorrectedEvaluationId('');
+    setScopeLoadError('');
+    if (!selectedDatasetId || !datasets.some(dataset => dataset.id === selectedDatasetId)) return;
+    let active = true;
+    Promise.all([
+      getDatasetOperationHistory(selectedDatasetId),
+      getModelEvaluations(undefined, selectedDatasetId, 0, 100),
+    ]).then(([operationRows, evaluationRows]) => {
+      if (!active) return;
+      const completedOperations = operationRows.filter(
+        operation => operation.status.toLowerCase() === 'completed' && Boolean(operation.outputFilename),
+      );
+      const completedEvaluations = evaluationRows.filter(evaluation => evaluation.status === 'completed');
+      setOperations(completedOperations);
+      setEvaluations(completedEvaluations);
+      const requestedOperation = new URLSearchParams(window.location.search).get('repair_operation_id');
+      const requestedBaseline = new URLSearchParams(window.location.search).get('baseline_evaluation_id');
+      const requestedCorrected = new URLSearchParams(window.location.search).get('corrected_evaluation_id');
+      setSelectedRepairId(current => completedOperations.some(item => item.id === (current || requestedOperation)) ? (current || requestedOperation || '') : '');
+      const baseline = completedEvaluations.some(item => item.id === (baselineEvaluationId || requestedBaseline))
+        ? baselineEvaluationId || requestedBaseline || ''
+        : '';
+      const correctedCandidate = completedEvaluations.some(item => item.id === (correctedEvaluationId || requestedCorrected))
+        ? correctedEvaluationId || requestedCorrected || ''
+        : '';
+      setBaselineEvaluationId(baseline);
+      setCorrectedEvaluationId(correctedCandidate === baseline ? '' : correctedCandidate);
+    }).catch((scopeError: unknown) => {
+      if (active) setScopeLoadError(scopeError instanceof Error ? scopeError.message : 'Repair/evaluation scope could not be loaded.');
+    });
+    return () => { active = false; };
+  }, [selectedDatasetId, datasets]);
+
   const handleGenerate = async () => {
+    if (generationInFlight.current) return;
+    generationInFlight.current = true;
     setIsGenerating(true);
     try {
       if (!datasets.some(dataset => dataset.id === selectedDatasetId)) throw new Error('Select an available owned dataset this report should describe.');
-      const created = await generateAssuranceReport(selectedDatasetId, '');
+      const created = await generateAssuranceReport(selectedDatasetId, '', {
+        ...(selectedRepairId ? { repairOperationId: selectedRepairId } : {}),
+        ...(baselineEvaluationId && correctedEvaluationId
+          ? { baselineEvaluationId, correctedEvaluationId, comparisonMode }
+          : {}),
+      });
       success('Report generated', `Saved snapshot: ${created.title}.`);
       // Navigate first to avoid re-render interrupting navigation
       navigate(`/reports/${created.id}`);
@@ -69,8 +154,22 @@ export const ReportsPage: React.FC = () => {
         generationError instanceof Error ? generationError.message : 'Could not compile the persisted report.'
       );
     } finally {
+      generationInFlight.current = false;
       setIsGenerating(false);
     }
+  };
+
+  const operationLabel = (operation: (typeof operations)[number]) => {
+    const metadata = operation.operationMetadata && typeof operation.operationMetadata === 'object'
+      ? operation.operationMetadata as unknown as Record<string, unknown>
+      : {};
+    const lineage = metadata.artifact_lineage && typeof metadata.artifact_lineage === 'object'
+      ? metadata.artifact_lineage as Record<string, unknown>
+      : null;
+    const branch = lineage
+      ? (typeof lineage.parent_operation_id === 'string' ? 'Parent operation recorded' : 'No parent operation recorded')
+      : 'Lineage metadata unavailable';
+    return `${operation.operationType.replaceAll('_', ' ')} · ${branch} · ${operation.id.slice(0, 12)}`;
   };
 
   const handleDelete = async () => {
@@ -118,30 +217,60 @@ export const ReportsPage: React.FC = () => {
           <p className="mt-1 text-sm text-slate-600">Historical snapshots of persisted dataset evidence.</p>
         </div>
 
-        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-          <label className="text-xs text-slate-600">
+      <div className="grid w-full gap-3 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4 sm:grid-cols-2 xl:grid-cols-4">
+          <label className="grid gap-1 text-xs text-[var(--muted)]">
             Report dataset
             <select
               aria-label="Report dataset"
               value={selectedDatasetId}
               onChange={(event) => setSelectedDatasetId(event.target.value)}
-              className="mt-1 block min-w-56 rounded-lg border border-slate-300 bg-white px-3 py-2"
+              className="block min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-[var(--ink)]"
             >
               <option value="">Select an owned dataset</option>
               {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
             </select>
           </label>
-          <button
-            onClick={handleGenerate}
-            disabled={isGenerating || !datasets.some(dataset => dataset.id === selectedDatasetId)}
-            className="self-end rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-50 sm:self-end button-primary"
-          >
-            <span className="flex items-center gap-2">
-              <Plus className="h-4 w-4" />
-              {isGenerating ? 'Generating…' : 'Generate Report'}
-            </span>
-          </button>
+          <label className="grid gap-1 text-xs text-[var(--muted)]">
+            Completed repair artifact
+            <select aria-label="Completed repair artifact" value={selectedRepairId} onChange={event => setSelectedRepairId(event.target.value)} disabled={!selectedDatasetId} className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-[var(--ink)]">
+              <option value="">Dataset-only scope</option>
+              {operations.map(operation => <option key={operation.id} value={operation.id}>{operationLabel(operation)}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-[var(--muted)]">
+            Baseline evaluation
+            <select aria-label="Baseline evaluation" value={baselineEvaluationId} onChange={event => setBaselineEvaluationId(event.target.value)} disabled={!selectedDatasetId} className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-[var(--ink)]">
+              <option value="">Not selected</option>
+              {evaluations.filter(evaluation => evaluation.id !== correctedEvaluationId).map(evaluation => <option key={evaluation.id} value={evaluation.id}>{evaluation.evaluationType} · {evaluation.id.slice(0, 12)}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-[var(--muted)]">
+            Corrected evaluation
+            <select aria-label="Corrected evaluation" value={correctedEvaluationId} onChange={event => setCorrectedEvaluationId(event.target.value)} disabled={!selectedDatasetId} className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-[var(--ink)]">
+              <option value="">Not selected</option>
+              {evaluations.filter(evaluation => evaluation.id !== baselineEvaluationId).map(evaluation => <option key={evaluation.id} value={evaluation.id}>{evaluation.evaluationType} · {evaluation.id.slice(0, 12)}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-[var(--muted)]">
+            Comparison purpose
+            <select aria-label="Comparison purpose" value={comparisonMode} onChange={event => setComparisonMode(event.target.value as AssuranceComparisonMode)} disabled={!baselineEvaluationId || !correctedEvaluationId} className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-[var(--ink)]">
+              <option value="strict_identical_population">Identical population</option>
+              <option value="verified_matched_record">Verified matched records</option>
+              <option value="remediation_impact">Remediation impact</option>
+              <option value="retraining_impact">Retraining impact</option>
+              <option value="model_versus_model">Model versus model</option>
+              <option value="partition_impact">Partition impact</option>
+              <option value="descriptive">Descriptive only</option>
+            </select>
+          </label>
+          <div className="flex items-end">
+            <button onClick={handleGenerate} disabled={isGenerating || !datasets.some(dataset => dataset.id === selectedDatasetId)} className="w-full rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50 button-primary">
+              <span className="flex items-center justify-center gap-2"><Plus className="h-4 w-4" />{isGenerating ? 'Generating…' : 'Generate evidence snapshot'}</span>
+            </button>
+          </div>
         </div>
+      {scopeLoadError && <p role="alert" className="state-panel state-warning">Dataset scope is selected, but repair/evaluation options could not be loaded: {scopeLoadError}</p>}
+      {Boolean(baselineEvaluationId) !== Boolean(correctedEvaluationId) && <p role="status" className="text-xs text-[var(--muted)]">Choose both baseline and corrected evaluations to include a scientific comparison; otherwise comparison evidence remains unavailable.</p>}
       </div>
       {datasetLoadError && <p role="alert" className="state-panel state-warning">Reports remain available, but dataset selection is unavailable: {datasetLoadError}</p>}
 
@@ -206,6 +335,7 @@ export const ReportsPage: React.FC = () => {
                     <td className="px-3 py-3">
                       <p className="truncate text-slate-800 font-medium" title={rep.datasetName}>{rep.datasetName.split('(')[0]}</p>
                       <p className="truncate text-xs text-slate-500" title={rep.modelName}>{rep.modelName.split('(')[0]}</p>
+                      {savedEvidenceScope(rep) && <p className="truncate text-[10px] text-[var(--muted)]" title={savedEvidenceScope(rep) ?? undefined}>{savedEvidenceScope(rep)}</p>}
                     </td>
 
                     <td className="px-3 py-3 text-xs text-slate-600">

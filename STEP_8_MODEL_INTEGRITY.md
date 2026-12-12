@@ -1,5 +1,21 @@
 # Step 8: model integrity — December 2, 2026
 
+**Phase 6 final acceptance closure — December 7, 2026:** The approved
+evaluation/training worker image was inspected and reused without rebuilding:
+`sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597`.
+The consolidated disposable backend validation passed **69 tests, 0 failed,
+56 warnings**, including actual isolated linear/logistic training and
+evaluation, signature discovery, ONNX/restricted PyTorch/TorchScript worker
+regression, artifact integrity and worker isolation checks. Training remains
+disabled by default; the suite enabled it only for its isolated test process.
+The result is focused development evidence, not production isolation
+certification. Warnings were existing framework/dependency notices and
+TorchScript JIT deprecations.
+
+**Phase 6A/6B integration note — December 7, 2026:** Model evaluation uses the existing byte-verified isolated worker for signature discovery and bounded batch inference; it does not load registered user models in FastAPI. Input signatures are exposed only as actual worker metadata or explicit partial/unavailable states. Restricted controlled fitting is a separate worker operation, limited to a fixed linear/logistic allowlist and disabled by default. The updated worker image must be reviewed and pinned by digest before operator enablement. Docker was unavailable for this continuation, so no new worker execution or isolation certification was performed. See `update.d/2026-12-07-original-phase-6a-6b-evaluation-training.md`.
+
+**Phase 6A/6B closure check — December 7, 2026:** The one configured Docker check found no `dockerDesktopLinuxEngine` named pipe. No updated image was built and no new digest is available. Do not point `MODEL_WORKER_IMAGE` at the earlier Step 8 digest to imply this source revision was validated. The existing worker controls still specify Linux/cgroups v2/seccomp, non-root UID 65532, no network, read-only root, no mounts, dropped capabilities, resource bounds, timeout, output cap and cleanup, but the revised image/source combination has not been executed here. Owner-run build and regression commands are in the dated Phase 6A/6B update.
+
 **December 3, 2026:** Feature-page UI follow-up: the existing model workflow groups inference, approved golden tests and fingerprint creation, and behavior/drift checks. The Provenance page reads the existing verification history route and shows individual check outcomes; neither workflow changes the execution or signing implementation.
 
 ### Phase 3 replay regression — December 7, 2026
@@ -189,3 +205,23 @@ Focused verification on 2026-12-03: provenance backend/API suite **14 passed**, 
 **Database integrity limitation:** the user database `backend/test.db` changed during test activity. No initial hash for this task was recorded, so preservation relative to task start cannot be certified. A later observed hash changed across test runs despite the disposable-database configuration; the exact writer/cause is unresolved. The DB was not restored, reset, migrated, or intentionally edited. The most recent read-only integrity check returned `ok`; the current SHA-256 is recorded in the task report. Further backend tests must stop until this isolation anomaly is understood. Test bootstrap was additionally hardened to require in-memory SQLite and to route both database session factories to each test's private temporary DB, but the observed file change means isolation is not yet demonstrated end-to-end.
 
 No browser E2E was run. Production KMS integration, production key ACL/rotation operations, concurrent replay stress under a production DB, and a complete project regression remain unverified.
+
+
+## Phase 6A/6B Docker closure — December 7, 2026
+
+Docker was available from the Codex execution environment. The updated restricted worker image is pinned by immutable ID sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597 (tag dataleakguard-model-worker:phase6ab-20261207-r1). The image includes the minimal passwd/group identity fix required for UID 65532 training processes; the .dockerignore explicitly includes controlled_fit.py. Existing network-none, read-only-root, non-root UID/GID, dropped capabilities, no-new-privileges, cgroup-v2 CPU/memory/PID limits, no mounts, no Docker socket, and seccomp controls remain enforced. Training remains disabled by default and was enabled only in the disposable test process.
+
+Focused Docker-backed validation: ackend/tests/test_evaluation_worker_integration.py — 5 passed, 0 failed (15 dependency/deprecation warnings). Covered actual worker signature discovery/hash binding, dataset-wide classification and regression inference/metrics, bounded worker runs and prediction alignment, actual logistic training, held-out evaluation, repaired-source selection/lineage, retraining, artifact hash/preservation, and the default-closed training gate. The initially observed test failure was corrected: helper tuple unpacking and comparison now treats distinct source kinds/repair operation IDs as descriptive-only even when bytes match; the final focused pass passed. The worker image ID was independently inspected and matched the pinned ID.
+
+Not validated in this closure: actual isolated linear-regression estimator training; cross-owner/API security matrix and all legacy worker modes were not rerun as part of the focused pass; no claim is made for those. Earlier broad run recorded by the continuation had 73 passed and 1 failed assertion; the corrected focused integration suite is the final result for its scope. Docker-backed results are real worker executions, not mocked prediction evidence. No frontend code changed. Project-wide Markdown review remains incomplete. Historical database preservation remains uncertified.
+
+
+## Original Phase 6C/6D integration — December 7, 2026
+
+Implemented a versioned JSON external-evaluation import (`schema_version: 1.0`) with prediction-level and metrics-only modes. Import validation checks owned registered model/dataset, model and selected-source SHA-256, repair lineage, target/partition fields, exact prediction row alignment for prediction-level imports, metric values, bounded payload/sample counts, probability vectors, and metric consistency. Validation returns a canonical payload digest; confirmation revalidates and is stale-safe. A deterministic owner-scoped experiment identity rejects duplicate imports. Prediction-level metrics use the existing internal classification/regression metric functions and persist at most 100 aligned external diagnostic rows. Metrics-only results remain externally reported and never receive a locally executed/verified claim. No code or pickle input is accepted.
+
+Evaluation history retains imported and local evidence origins. Compatibility checks include evidence origin, model/hash, task/configuration, source identity and sample scope. Incompatible comparisons withhold deltas; compatible classification differences expose percentage points and regression metrics identify lower-is-better directions. No causal leakage or universal impact conclusion is asserted. Reports snapshot available evaluation references, hashes, metrics, training summaries and compatibility; report generation itself does not execute inference. Impact Analysis exposes actual evaluation references separately from operational counts.
+
+The Model Evaluation workspace now includes an account/dataset-scoped overview, history search/status filters, JSON guide/file/paste validation and confirmed import, evidence-origin preview, class-labelled confusion-matrix context, per-class metric table, stored regression actual/predicted and residual plots, and compatibility-limited comparisons. Existing theme, routes and application shell are preserved. Training remains the preceding allowlisted isolated-worker scope (logistic/linear fit only when explicitly enabled); arbitrary model retraining, unsupported modalities, ROC/AUC curves, full population matching for metrics-only imports, generated splits, and comprehensive evaluation pagination remain unsupported.
+
+Validation on synthetic fixtures: `tests/test_external_evaluation_import.py`, `tests/test_evaluation_execution.py`, and `tests/test_evaluation_worker_integration.py` — 15 passed, 0 failed, 18 warnings; the worker integration subset used the previously pinned Docker image and disposable in-memory DB. TypeScript `npx tsc --noEmit` passed and the Vite production build passed to a temporary directory. Frontend test assertions were not executed (known Node `uv_os_get_passwd / ENOMEM` initialization limitation); no browser testing was performed. This is not full Phase 6 acceptance: the complete required import/security/frontend test matrix and manual visual acceptance remain outstanding. Phase 7 full implementation remains separate. Protected `backend/test.db` was not accessed in this continuation; inherited dirty status remains untouched and historical preservation is uncertified.

@@ -1,4 +1,17 @@
-  # DataLeakGuard-CV — Project Master Context
+# DataLeakGuard-CV — Project Master Context
+
+**December 7, 2026 — Original Phase 6 final acceptance closure:** The approved
+worker image `sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597`
+was available and reused without a rebuild. The consolidated disposable
+backend suite passed **69 tests, 0 failed, 56 existing warnings**, including
+actual isolated logistic and linear regression training/evaluation, signature
+discovery, inference, import validation, comparison, integrity and
+report/impact regressions. Training remains disabled by default and was
+enabled only in the disposable test process. Frontend tests remain blocked by
+the known `uv_os_get_passwd / ENOMEM` initialization issue; visual acceptance
+is still owner-pending. No Phase 7 work was started. The protected
+`backend/test.db` was not accessed; historical preservation remains
+uncertified. Full repository-wide Markdown review is not certified.
 
 **December 3, 2026:** Feature-page UI follow-up: reuse `FeatureGuide` and `EvidenceDetails` for instructions and copyable technical output. Provenance reads existing owner-scoped check history and presents each backend verification dimension separately. Do not treat the mocked browser smoke as backend verification.
 
@@ -9,6 +22,12 @@
 **December 3, 2026 — frontend design refresh:** Shared layout and design tokens now provide a collapsible grouped sidebar, consistent page canvas and responsive spacing, a backend-driven security overview, and refined account forms. Existing routes and API workflows remain the source of truth; the dashboard has no invented security score or fabricated records. Mocked browser checks covered dashboard overflow at 1440/1024/768/390px and desktop/mobile navigation. Backend-integrated browser workflows were not run.
 
 **December 3, 2026 — Inference Provenance:** New authenticated endpoints reuse the model worker and persist signed evidence, nonce challenges, and verification events without a migration; `/provenance` remains metadata-only for compatibility. Ed25519 signing is disabled by default and currently has only an explicit local external-key-file provider; production KMS integration and browser E2E remain outstanding. The test database hash changed during focused testing and the cause is unknown; do not claim it was preserved or run further backend tests until isolation is resolved. Details and evidence are in [Step 8](STEP_8_MODEL_INTEGRITY.md).
+
+**December 7, 2026 — Phase 6A/6B status supersedes the older configuration-only evaluation notes below:** evaluation now supports actual bounded fixed-model inference in the isolated Docker worker for explicitly mapped numeric CSV/XLSX inputs, a selected existing held-out partition, and ONNX/TorchScript/allowlisted `linear-f32-v1` PyTorch artifacts. Capabilities and signatures are exposed through an authenticated owner-scoped endpoint; discovered metadata is cached against the artifact hash and worker image. Actual metrics/results are persisted in existing evaluation JSON with source/model hashes and execution evidence. Binary/multiclass classification and single-output regression are supported; probability calibration metrics, categorical preprocessing, generated splits, arbitrary models and arbitrary training scripts are not.
+
+**Closure check later December 7:** the configured Docker Desktop Linux engine pipe was absent (`npipe:////./pipe/dockerDesktopLinuxEngine`). No image was built or worker-backed evaluation/training run. Consolidated relevant tests: **45 passed, 24 skipped**, with the skips including Docker/image-dependent scenarios; passing tests do not establish worker-backed functionality. The prior known Step 8 digest does not contain the new worker protocol and must not be used as evidence for this code. See the existing Phase 6A/6B dated update for the owner-run build/test commands and exact prerequisites.
+
+Controlled logistic/linear fitting exists behind `MODEL_WORKER_TRAINING_ENABLED=true` and requires an operator-reviewed immutable worker image containing the new fitting protocol. Training preprocessing is fit on training rows only. The Docker daemon/pipe was unavailable during this continuation, so real worker-backed signature discovery, evaluation and training remain unverified; no deployment capability is certified. Focused disposable tests passed 7/7; lint and production build completed. Frontend tests remain blocked by the known `uv_os_get_passwd` / `ENOMEM` initialization issue. Full Markdown review was not completed. The protected `backend/test.db` was not accessed; historical preservation remains uncertified.
 
   > **Project title:** DataLeakGuard-CV — An Evidence-Based Integrity Assurance Platform for Trustworthy Machine Learning and Computer Vision Pipelines
   > **Updated:** 4 November 2026
@@ -1096,3 +1115,360 @@ No dependencies or migrations changed. The protected database was not accessed i
 # December 7, 2026 — Phase 3 frontend continuation
 
 The model inventory now supports search and format filtering; Model Behavior presents independent recorded golden-set, fingerprint, behavior, and drift evidence without promoting missing records to passes. Golden/fingerprint records and event history expose actual stored details through expandable evidence. Structured tensor inputs accept comma-separated dimensions and finite values with existing shape/dtype/size checks; advanced JSON remains available. Signed provenance output is displayed per recorded input-set identifier and remains uninterpreted raw output. No backend, worker isolation, signing, database, or model artifact behavior changed in this continuation. TypeScript/lint and production build passed (2,296 modules); frontend tests were not run due Node `uv_os_get_passwd` / `ENOMEM`. Manual visual acceptance and complete Markdown review remain pending. See the December 7 Phase 3 update for exact scope and limitations.
+
+
+## Phase 6A/6B Docker closure — December 7, 2026
+
+Docker was available from the Codex execution environment. The updated restricted worker image is pinned by immutable ID sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597 (tag dataleakguard-model-worker:phase6ab-20261207-r1). The image includes the minimal passwd/group identity fix required for UID 65532 training processes; the .dockerignore explicitly includes controlled_fit.py. Existing network-none, read-only-root, non-root UID/GID, dropped capabilities, no-new-privileges, cgroup-v2 CPU/memory/PID limits, no mounts, no Docker socket, and seccomp controls remain enforced. Training remains disabled by default and was enabled only in the disposable test process.
+
+Focused Docker-backed validation: ackend/tests/test_evaluation_worker_integration.py — 5 passed, 0 failed (15 dependency/deprecation warnings). Covered actual worker signature discovery/hash binding, dataset-wide classification and regression inference/metrics, bounded worker runs and prediction alignment, actual logistic training, held-out evaluation, repaired-source selection/lineage, retraining, artifact hash/preservation, and the default-closed training gate. The initially observed test failure was corrected: helper tuple unpacking and comparison now treats distinct source kinds/repair operation IDs as descriptive-only even when bytes match; the final focused pass passed. The worker image ID was independently inspected and matched the pinned ID.
+
+Not validated in this closure: actual isolated linear-regression estimator training; cross-owner/API security matrix and all legacy worker modes were not rerun as part of the focused pass; no claim is made for those. Earlier broad run recorded by the continuation had 73 passed and 1 failed assertion; the corrected focused integration suite is the final result for its scope. Docker-backed results are real worker executions, not mocked prediction evidence. No frontend code changed. Project-wide Markdown review remains incomplete. Historical database preservation remains uncertified.
+
+
+## Original Phase 6C/6D integration — December 7, 2026
+
+Implemented a versioned JSON external-evaluation import (`schema_version: 1.0`) with prediction-level and metrics-only modes. Import validation checks owned registered model/dataset, model and selected-source SHA-256, repair lineage, target/partition fields, exact prediction row alignment for prediction-level imports, metric values, bounded payload/sample counts, probability vectors, and metric consistency. Validation returns a canonical payload digest; confirmation revalidates and is stale-safe. A deterministic owner-scoped experiment identity rejects duplicate imports. Prediction-level metrics use the existing internal classification/regression metric functions and persist at most 100 aligned external diagnostic rows. Metrics-only results remain externally reported and never receive a locally executed/verified claim. No code or pickle input is accepted.
+
+Evaluation history retains imported and local evidence origins. Compatibility checks include evidence origin, model/hash, task/configuration, source identity and sample scope. Incompatible comparisons withhold deltas; compatible classification differences expose percentage points and regression metrics identify lower-is-better directions. No causal leakage or universal impact conclusion is asserted. Reports snapshot available evaluation references, hashes, metrics, training summaries and compatibility; report generation itself does not execute inference. Impact Analysis exposes actual evaluation references separately from operational counts.
+
+The Model Evaluation workspace now includes an account/dataset-scoped overview, history search/status filters, JSON guide/file/paste validation and confirmed import, evidence-origin preview, class-labelled confusion-matrix context, per-class metric table, stored regression actual/predicted and residual plots, and compatibility-limited comparisons. Existing theme, routes and application shell are preserved. Training remains the preceding allowlisted isolated-worker scope (logistic/linear fit only when explicitly enabled); arbitrary model retraining, unsupported modalities, ROC/AUC curves, full population matching for metrics-only imports, generated splits, and comprehensive evaluation pagination remain unsupported.
+
+Validation on synthetic fixtures: `tests/test_external_evaluation_import.py`, `tests/test_evaluation_execution.py`, and `tests/test_evaluation_worker_integration.py` — 15 passed, 0 failed, 18 warnings; the worker integration subset used the previously pinned Docker image and disposable in-memory DB. TypeScript `npx tsc --noEmit` passed and the Vite production build passed to a temporary directory. Frontend test assertions were not executed (known Node `uv_os_get_passwd / ENOMEM` initialization limitation); no browser testing was performed. This is not full Phase 6 acceptance: the complete required import/security/frontend test matrix and manual visual acceptance remain outstanding. Phase 7 full implementation remains separate. Protected `backend/test.db` was not accessed in this continuation; inherited dirty status remains untouched and historical preservation is uncertified.
+## Cumulative repair correction — December 7, 2026
+
+Root cause of the reported duplicate-removal → target-feature-exclusion reset was frontend source selection: `RemediationCenterPage` initialized `repairSourceOperationId` to the empty original-upload choice and did not select the completed output after execution. `handlePreview` omitted `source_operation_id` for that state, and the backend’s documented backward-compatible behavior correctly read the immutable original. Backend explicit artifact chaining, integrity checks, preview binding and lineage were reused. The UI now preserves explicit source selection in the URL, offers a continuation action, and blocks unavailable explicit sources. See `update.d/2026-12-07-cumulative-repair-engine-correction.md`.
+
+## Model Evaluation comparison crash correction — December 7, 2026
+
+The comparison API returns persisted `comparison_json`; generic camel-case conversion exposes that field as `comparisonJson`, while the page expected `comparison`. `mapModelEvaluationComparison` now normalizes and validates the backend contract. The comparison panel handles absent/legacy evidence, loading, errors, stale selections, and descriptive-only different-population comparisons without inventing compatibility or metric deltas. Backend comparison safeguards were unchanged. Details and actual validation results: `update.d/2026-12-07-model-evaluation-comparison-crash-correction.md`.
+
+## Safe local development database — December 7, 2026
+
+Local development now uses the explicit absolute SQLite URL for
+`backend/dataleakguard_dev.sqlite`. `backend/init_dev_database.py` is the
+guarded, idempotent fresh-schema initializer and validates all 14 currently
+registered ORM tables without dropping or migrating records. Historical
+`backend/test.db` remains protected; pytest uses explicit in-memory SQLite and
+fixture-owned temporary databases. Local artifacts continue using the
+existing `backend/storage` paths. Controlled training remains disabled unless
+the operator explicitly sets `MODEL_WORKER_TRAINING_ENABLED=true` in the
+development process. This session validated the gate and application database
+startup, not worker execution; Docker engine access was unavailable. See
+`update.d/2026-12-07-safe-development-database-initialization.md`.
+
+## Authorized historical data recovery — December 7, 2026
+
+Under explicit owner authorization, `backend/test.db` was opened read-only and
+snapshotted with SQLite's backup API. Its contents were restored from a
+staging copy into `backend/dataleakguard_dev.sqlite`; the source fingerprint
+remained unchanged. The staging schema received the one missing non-unique
+`ix_repair_records_id` index. Per-table counts and exact recovery limitations
+are recorded in
+`update.d/2026-12-07-historical-data-recovery.md`. Password hashes and primary
+keys matched; 1,442 unrevoked session rows were revoked in the destination
+while retaining session history. Most referenced files validate, but two
+dataset artifacts and one model artifact remain missing; therefore recovery
+is partial, not complete. The original account can be tried with its existing
+email/password, but successful login has not been manually verified.
+
+## Controlled training form validation correction — December 8, 2026
+
+The Model Evaluation training form displayed `train` and `test` fallback
+values while submit validation checked only the unset React state. Leaving
+those displayed defaults unchanged therefore rejected the form before an API
+request. The page now builds and validates one normalized controlled-training
+request, preserves ordered features and the explicitly selected source
+operation, clears stale selections when the dataset or repair source changes,
+and prevents duplicate in-flight submits. Field-specific errors replace the
+misleading generic rejection. Backend ownership, actual-source schema,
+integrity, partition, task, and worker validations remain authoritative.
+
+Four synthetic request-builder tests, TypeScript, production build, and 10
+focused backend evaluation/capability tests passed. No browser or actual Docker
+training run was performed. Repaired-artifact-specific column discovery and
+manual workflow acceptance remain limitations; see
+`update.d/2026-12-08-generic-controlled-training-workflow-correction.md`.
+
+## Original Phase 7A/7B impact-engine checkpoint — December 8, 2026
+
+The existing impact endpoints now preserve the six legacy operational metrics
+and add an additive versioned (`analysis.schema_version: "1.0"`)
+dataset-scoped evidence summary. Persisted findings are broken down by
+detector and severity; workflow-recorded resolutions remain distinct from
+independently verified resolutions. Operation-level affected-row totals remain
+explicitly non-distinct. Unique source-row identities are counted only when
+completed operations carry the supported SHA-256/position scheme, a matching
+position digest, and successful recorded execution verification from one
+source snapshot. Legacy, incomplete, or cross-snapshot lineage evidence is
+unavailable rather than guessed.
+
+Evaluation comparison retains strict identical-population mode by default.
+Explicit model-versus-model and retraining-impact modes allow different model
+identities only when the remaining protocol and exact source artifact match.
+Matched-record comparisons are unavailable until record identities and
+aligned targets are persisted. Remediation/partition modes do not relax
+population checks. This is a Phase 7 foundation, not completion: artifact-pair
+rescans, row/entity/partition quality measurements, and lineage-aware
+population matching remain outstanding. Phase 7C and 7D remain separate.
+
+Focused disposable validation on December 8: **27 passed, 0 failed** across
+impact API/service, evaluation compatibility, and external-evaluation
+regression tests (28 existing warnings). No Docker worker, browser, persistent
+database, or existing user artifact was used. See
+`update.d/2026-12-08-original-phase-7a-7b-impact-analysis-engine.md`.
+
+## Original Phase 7A/7B continuation — December 8, 2026
+
+Impact GET accepts optional `repair_operation_id`; the impact POST schema
+accepts the same field. The service resolves only a completed, same-dataset
+chain with explicit parent/output hash bindings and successful verification,
+checks the original and each output artifact, and rejects invalid lineage
+without falling back. CSV/XLSX inspection is bounded to 32 MiB and 500,000
+rows per artifact.
+
+For verified selections it measures original, immediate source and retained
+rows, net count change, retention, before/after columns, missingness counts
+and rates, and duplicate counts. These are descriptive, not causal. Exact
+removed/quarantined identities, entity, partition, and detector-rescan
+metrics remain unavailable. Legacy metrics and the versioned response remain
+backward compatible.
+
+Focused disposable validation: **28 passed, 0 failed, 29 warnings** across
+impact, evaluation, and external-import suites. No frontend, Docker, protected
+database, backup, or existing user artifact was used. Phase 7A and 7B remain
+**PARTIALLY READY**. See
+`update.d/2026-12-08-original-phase-7a-7b-impact-engine-completion.md`.
+
+## Original Phase 7A.2 — persistent record identity checkpoint (December 8, 2026)
+
+New duplicate-removal and consolidated-remediation executions now write a
+private versioned identity sidecar bound by SHA-256 to the dataset, operation,
+parent/output artifacts, and original artifact. Each original record is
+identified by the verified original artifact hash plus its original row
+ordinal, so identical duplicate occurrences remain distinct and supported
+transformations preserve identity from execution mappings. Sidecars include
+retained identities and affected/removed/quarantined dispositions; quarantine
+may overlap removed rows and is reported separately.
+
+Selected impact validates the exact repair ancestor chain and sidecar
+hash/digest, then reports verified retained, unique affected, removed and
+quarantined rows, rates, and configured entity counts without exposing
+identities or entity values. Entity counts require consistent, complete
+configured single/composite entity evidence; otherwise they remain
+unavailable. Historical operations without mappings retain measured artifact
+counts but do not receive guessed exact identities. Legacy metrics remain
+unchanged; the versioned response is extended.
+
+Focused backend validation: 74 passed across remediation-plan, impact,
+individual repair, combined repair, and repair-service tests using disposable
+SQLite and fixture-owned temporary storage. Scoped `git diff --check` passed.
+No persistent database, existing user artifact, Docker worker, frontend
+build, or browser E2E was used. Phase 7A.2 is **PARTIALLY READY** pending
+broader integrity/ownership edge-case coverage and rollout review. Phase 7A.3
+detector verification, Phase 7B prediction/partition impact, Phase 7C frontend
+work, and Phase 7D assurance integration remain separate. See
+`update.d/2026-12-08-original-phase-7a2-record-identity-and-remediation-accounting.md`.
+
+## Phase 7A.3 continuation — December 8, 2026
+
+An explicit authenticated `POST /api/v1/impact-metrics/{dataset_id}/verify`
+accepts an owned `repair_operation_id`. It validates the selected hash-bound
+lineage through the existing impact resolver, verifies the exact original and
+repaired artifacts, and runs existing detector functions against each frame
+in a temporary isolated SQLite store. Historical finding rows and workflow
+statuses are not overwritten. Only bounded detector aggregates and
+artifact/configuration hashes are persisted in existing impact-history JSON;
+`GET` continues returning the unchanged six legacy metrics.
+
+Comparable net count change is calculated only for detectors applicable to
+both artifacts with matching detector-configuration identities. Exact finding
+resolutions and newly introduced finding identities remain unavailable
+because aggregate detection cannot prove cross-artifact finding identity. A
+removed target/partition/entity field is recorded as detector inapplicability,
+not counted as a verified resolution. Verification requires persisted
+confirmed `analysis_columns`; no configuration is fabricated.
+
+Selected-artifact partition composition reports actual before/after row
+counts, arbitrary normalized partition-label counts and proportions, missing
+partition labels, and configured target class counts. When selected-lineage
+sidecars fully verify, retained-record partition transitions are counted
+using original ordinals and private identities. Historical or incomplete
+mappings leave transition metrics unavailable. Cross-partition
+entity/duplicate contamination and temporal/group integrity are not inferred
+from descriptive distributions.
+
+Validation after this continuation: 188 focused backend tests passed with 184
+existing warnings, disposable SQLite and fixture-owned temporary artifacts.
+The explicit verification regression confirms original and repaired detector
+execution without changing persisted findings. Python AST parsing and scoped
+`git diff --check` passed. No Docker, frontend build, browser E2E, protected
+database, backup, credential, or existing user artifact was accessed.
+Phase 7A.2 adversarial integrity validation and Phase 7A.3 remain
+**PARTIALLY READY**. Phase 7B prediction-level evidence and matched
+evaluation, Phase 7C frontend integration, and Phase 7D assurance integration
+remain separate; see
+`update.d/2026-12-08-original-phase-7a3-leakage-verification-and-partition-impact.md`.
+
+## Original Phase 7B.1 — matched evaluation evidence continuation (December 8, 2026)
+
+New locally executed evaluations now persist a private versioned prediction
+sidecar from the actual already-produced worker outputs. The evidence binds the
+evaluation, owner, dataset, model/hash, original/source hashes, selected repair
+operation, task/protocol, aligned targets and predictions, and evaluated
+record identities. Original identities use the Phase 7A.2 original-artifact
+hash/ordinal scheme. Verified repaired-artifact sidecars preserve those IDs;
+historical repaired artifacts without a verified mapping use source-snapshot
+identities that cannot be joined across hashes. The sidecar is limited to
+3,000 records/16 MiB and is protected by canonical content, file and population
+digests. Raw targets/predictions remain private and are not included in
+evaluation API payloads.
+
+Comparison validates the evidence against the evaluation record and current
+owned model/source artifacts. It recomputes classification or regression
+metrics on the verified identity intersection, checks target agreement,
+reports identical versus partial populations and coverage, and exposes
+matched-subset-only differences. Strict identical-population remains the
+default; purpose-aware model/retraining and remediation comparisons preserve
+protocol checks. Classification rates expose percentage-point differences;
+regression reports direction-aware MAE/MSE/RMSE/R² changes. Deterministic
+metric tolerances are descriptive only, not statistical tests or causal
+claims. Existing metrics-only external imports and historical evaluations
+remain without fabricated prediction evidence.
+
+Focused disposable backend validation: **104 passed, 6 skipped, 98 warnings**.
+The evaluation service path used a test-double worker for evidence-generation
+coverage; six existing Docker-worker cases were skipped because no worker image
+was configured, so no actual Docker execution is claimed for this continuation.
+Python bytecode generation was disabled. No schema migration, frontend change,
+protected database access, or existing user artifact access occurred. Phase
+7B.1 remains **PARTIALLY READY** pending actual pinned-worker verification and
+broader adversarial evidence/security coverage. Phase 7A remains **PARTIALLY
+READY**, including exact finding matching and full partition-integrity
+assessment. Phase 7C frontend and Phase 7D assurance integration remain
+separate. See
+`update.d/2026-12-08-original-phase-7b1-scientific-model-impact-and-matched-evaluation.md`.
+
+## Original Phase 7A/7B final backend closure — December 8, 2026
+
+Closure hardening completed bounded record-identity sidecar parsing: duplicate
+JSON keys and non-finite constants are rejected, evidence size is rechecked
+while reading, and parent artifact hash, parent operation, row-count types and
+identity ordinals are validated. Selected verified repair summaries now
+report original-partition retained, reassigned, removed and quarantined counts
+when complete identity lineage exists; quarantine remains a subset of removal.
+
+Explicit selected-artifact verification now creates deterministic,
+detector-specific finding identities from semantic evidence and verified
+original-record IDs for duplicate, entity-overlap, contamination, temporal and
+target-feature findings. It reports matched residual, verified resolved and
+new findings separately from aggregate residual scan totals. Both artifact
+identity mappings are required before exact resolution is claimed; unsupported
+or ambiguous evidence remains unavailable/partial. This is not a claim that
+the dataset is leakage-free.
+
+Actual pinned immutable Docker-worker validation used the already available
+image `sha256:2a21617a90746582f62561b676c9f91f2ce6ed5417eeebfa930d5588013f6597`
+without rebuilding or pulling. Classification, regression, controlled
+logistic/linear training and repaired-source execution passed, including
+recomputation of persisted evaluation metrics from the saved actual targets
+and predictions. The consolidated focused disposable backend selection
+reported **209 passed, 187 warnings, 0 skipped**. No migration or frontend
+change was required. `PYTHONDONTWRITEBYTECODE=1` and `python -B` were used;
+scoped `git diff --check` passed.
+
+Readiness remains qualified: Phase 7A.2 validation, Phase 7A.3 and overall
+Phase 7A are **PARTIALLY READY** because the full adversarial identity,
+ownership/path, detector identity, and partition-integrity matrix is not
+closed. Phase 7B.1 and overall Phase 7B are **PARTIALLY READY** pending the
+broader evidence tampering/ownership/protocol and external prediction identity
+matrix. Actual pinned-worker validation is **READY FOR INTEGRATION** for the
+tested synthetic supported workflows. Phase 7C frontend/manual integration
+and Phase 7D assurance integration remain separate. No protected persistent
+database, credentials, private keys, or existing user artifacts were
+accessed. See
+`update.d/2026-12-08-original-phase-7a-7b-final-backend-closure.md`.
+
+## Original Phase 7C — evidence-driven impact workspace (December 8, 2026)
+
+The Impact Analysis route now integrates the versioned impact evidence and
+explicit selected-repair verification APIs while retaining legacy metric
+normalization. It provides Overview, Leakage impact, Dataset quality,
+Partition impact, Model performance, and Impact history sections. Scope
+selection is dataset/operation-aware and URL-backed; only completed repair
+outputs are selectable. Verification is user-triggered and its result is
+refreshed from the backend. Missing evidence remains unavailable, and dynamic
+detector/partition keys are preserved.
+
+Model comparisons use the existing evaluation list and comparison contracts,
+including the backend-supported purpose modes. Metric deltas render only when
+the response says `COMPARABLE`; matched-population counts, coverage and
+recomputed subset metrics are labeled as such. Classification metrics,
+per-class values and valid confusion matrices are shown from recorded
+evidence; regression metrics remain individually reported. No private
+prediction, target or identity sidecar is fetched or displayed.
+
+Focused frontend/API validation: **66 passed, 0 failed, 0 skipped**.
+TypeScript (`npm run lint`) and the Vite production build passed (2,298
+modules). No browser E2E or manual visual verification was performed.
+Phase 7A and 7B remain **PARTIALLY READY** under their documented backend
+limitations; Phase 7C is **READY FOR MANUAL VERIFICATION**, not production
+approval. Phase 7D assurance-report integration remains out of scope.
+Details: `update.d/2026-12-08-original-phase-7c-premium-impact-analysis-workspace.md`.
+
+
+## Original Phase 7D ? evidence-driven Assurance Reports (December 8, 2026)
+
+Assurance Report generation now supports optional repair-operation and baseline/corrected evaluation scope while preserving dataset-only requests. Server-side checks bind owner, dataset, evaluation source and repair lineage; the existing comparison service supplies scientific compatibility and warnings. Versioned `2.0` snapshots preserve scope, available timestamps, aggregate impact/verification, quality/partition and evaluation evidence, provenance, unavailable reasons and warnings. Private record-level sidecars and storage paths are excluded. Existing history and PDF/HTML/JSON/CSV exports derive from the immutable stored snapshot; historical reports remain readable. Bounds are 16 MiB per snapshot, 32 MiB per rendered export and 100 datasets for unscoped selection. No migration or dependency was added.
+
+Focused backend validation: **49 passed, 0 skipped, 40 warnings**. Focused frontend API/component validation: **60 passed, 0 skipped**. TypeScript and production build passed (2,298 modules); scoped `git diff --check` passed. No browser E2E, manual visual/PDF review or Phase 7D Docker/worker run was performed. Disposable test databases and fixture-owned temporary artifacts only; protected databases, `.env`, credentials, keys, backups and existing user artifacts were not accessed.
+
+Phase 7A/7B remain **PARTIALLY READY**; Phase 7C/7D are **READY FOR MANUAL VERIFICATION**; overall Phase 7 is **PARTIALLY READY**. Backend adversarial ownership/path/lineage, partition-integrity, external prediction identity and protocol-compatibility qualifications remain. Report integration does not certify regulatory compliance, causality, statistical significance, generalization or absence of leakage. See `update.d/2026-12-08-original-phase-7d-assurance-integration-and-final-validation.md`.
+
+
+## Original Phase 7E — manual-acceptance corrections (December 9, 2026)
+
+Phase 7E corrected comparison response handling for all seven supported purposes, including valid nullable/omitted optional compatibility details while continuing to reject malformed evidence. Scientific differences are withheld unless compatibility is `COMPARABLE`. Impact and assurance summaries now use scope-qualified persisted verification for the selected dataset, artifacts, repair lineage and detector configuration; historical findings remain distinct from independent scans and unavailable/inapplicable detector results are not treated as resolved.
+
+Report read/export applies an aggregate-only privacy projection without rewriting historical snapshots. HTML, PDF, JSON and CSV remain derived from the stored snapshot; human-facing ratios are formatted as percentages while JSON retains canonical numeric ratios. CSV preserves finite signed numeric values while formula-protecting untrusted strings. PDF metric value/status/reason rows are consolidated and section context is repeated across page breaks.
+
+Focused validation: **95 backend tests passed, 0 failed, 0 skipped, 83 warnings** on disposable in-memory databases; **67 frontend tests passed, 0 failed, 0 skipped**; `npm run lint` (`tsc --noEmit`) and production build (2,298 modules) passed; scoped `git diff --check` passed. A synthetic two-page PDF was rendered and inspected without clipping/overlap. Browser E2E and a real persisted-scope report review were not performed.
+
+The refreshed documentation inventory covered **40 project-owned Markdown files** before this update. Phase 7A/7A.2/7A.3/7B/7B.1 remain **PARTIALLY READY**; Phase 7C/7D are **READY FOR MANUAL VERIFICATION** after correction; Phase 7E and overall Phase 7 remain **PARTIALLY READY** pending safe browser/manual retesting and broader adversarial qualification. No migration or dependency was added. Protected databases, `.env`, credentials and user artifacts were not accessed; existing dirty-worktree indicators were preserved. See `update.d/2026-12-09-original-phase-7e-final-corrections-and-integration-closure.md`.
+
+## Phase 7F continuation — December 9, 2026
+
+Purpose-specific comparison gates now require distinct model hashes and training-run identity for retraining, distinct model hashes for model-versus-model, and verified original-to-repair lineage for remediation impact. Partition comparison remains descriptive/non-comparable without qualified membership evidence. Controlled-training run identity is checked against model metadata. Ambiguous generic classification precision/recall/F1 aliases are not copied from macro metrics; metric comparisons are task-aware and reject non-finite values.
+
+Leakage verification exposes detector-scoped measurement, applicability, execution, identity and comparison states. Measured zero differs from unavailable; aggregate zero does not prove every detector measured zero or that findings were resolved. Impact Analysis consumes these states. HTML/PDF use a shared presentation model; synthetic three-page PDF inspection found no observed clipping/overlap.
+
+Earlier consolidated backend validation reported **143 passed, 0 failed, 0 skipped, 115 warnings**, including **6 pinned-worker integration tests passed** using the existing image without rebuilding. A subsequent focused backend recheck had **67 passed, 6 skipped, 43 warnings**. Focused frontend tests previously passed **74/74**; TypeScript and the 2,298-module build passed. A later frontend rerun failed before tests initialized with Node `uv_os_get_passwd returned ENOMEM` and was not retried. Browser E2E, live report/export workflow, standalone HTML browser inspection and full adversarial validation remain unverified. No migration/dependency was added. Phase 7F and overall Phase 7 remain **PARTIALLY READY**; Phase 8 was not started. Details: `update.d/2026-12-09-original-phase-7f-universal-defect-correction-and-integration-closure.md`.
+
+Final export audit also covered legacy report snapshots created before the comparison safeguard: unqualified deltas and performance assessments are presented as unavailable/inconclusive at read/export time, while the stored historical snapshot remains unchanged.
+
+## Distribution Shift and Partition Comparison audit — December 10, 2026
+
+Source review confirms two distinct, owner-scoped workflows. Cross-dataset Distribution Shift uses `POST/GET /api/v1/distribution-comparisons` and persisted `DistributionComparison` records. Within-dataset Partition Distribution uses `POST/GET /api/v1/datasets/{id}/distribution-analysis`, the persisted analysis split-column configuration, and audit-event snapshots. Neither workflow supplies record-identity proof, partition reassignment proof, model-performance causality, or leakage certification.
+
+Cross-dataset comparisons now align named columns and profiled semantic types, preserve missing/incompatible/datetime-unsupported features as explicit unavailable evidence, report actual population sizes, and capture registered source hashes/schema kinds in the persisted evidence envelope. Existing flat historical records remain readable and are marked as lacking captured source provenance. Both source files are integrity-checked before and after analysis. No database migration was required.
+
+Both workflows use the shared `distribution_statistics.py` PSI/total-variation primitives. PSI uses pooled empirical-quantile bins and normalized smoothing; partition comparisons use ten bins and cross-dataset comparisons use five. Approximate KS p-values are exploratory only and no longer drive significance statuses. Built-in PSI/TV cutoffs are documented descriptive review heuristics, not configurable universal scientific or safety limits. Partition labels are matched exactly rather than trimmed. Persisted partition results are bound to both source hash and a partition/profile configuration fingerprint; stale snapshots are not silently reused. Reports redact category-label values and unseen-label lists. Assurance snapshots include the within-dataset partition result only; the existing report API has no selected cross-dataset comparison-pair scope.
+
+Validation on December 10: full backend suite **534 passed, 31 skipped, 375 warnings (145.29s)** with `DLCV_TEST_DATABASE_URL=sqlite:///:memory:`; focused distribution/API/report tests **33 passed**; targeted frontend/API tests **64 passed**; TypeScript passed; Vite production build transformed 2,298 modules. Full `npm test` executed 142 cases (**141 passed, 1 failed**) on a pre-existing unrelated `FindingEvidencePanel` expectation mismatch. Browser E2E was not run: the checked-in Playwright fixture targets an existing `localhost:8001` backend, mutates backend state, and does not establish disposable DB/artifact roots. Docker Engine is available, but no Compose file exists (`docker compose ps` reports no configuration). No production/development database, Docker volume, user dataset, model, repair output, evaluation, report, or historical snapshot was intentionally accessed or modified. Module readiness remains **PARTIALLY READY**, pending safe browser/runtime, responsive/accessibility and performance acceptance.
+
+### Distribution Shift acceptance retest — December 11, 2026
+
+## Partition Comparison acceptance retest — December 11, 2026
+
+Partition Comparison remains the within-dataset `POST/GET /api/v1/datasets/{dataset_id}/distribution-analysis` workflow. It requires the persisted `analysis_columns.split_column`, compares two distinct exact observed labels, reports counts and descriptive feature/target distributions, and stores the latest result in an owner-scoped audit-event snapshot. New evidence is bound to the source SHA-256 and a fingerprint of analysis columns, split strategy, and profiled column kinds; retrieval and report projection reject or mark stale evidence after those inputs change. Report snapshots remain immutable.
+
+The shared statistics implementation uses ten pooled empirical-quantile bins for PSI and histogram overlap, category-union total variation, and finite descriptive summaries. Approximate KS p-values remain exploratory (uncorrected for ties and multiple testing), and do not drive significance claims. Review thresholds are heuristic, not universal scientific cutoffs. Partition labels are matched exactly; whitespace, case and Unicode fixtures passed.
+
+The target contract has no explicit classification/regression `task_type` field. Target handling follows profiled numeric versus categorical kind: numeric targets receive numerical summaries and string/categorical targets receive category proportions and TV. Numeric-encoded classification therefore cannot be distinguished from regression by this module. Dataset/selected-pair percentage fields are not emitted as a separate population metric; counts are reported, while feature-category proportions use each partition's non-missing feature values.
+
+Acceptance added independent 10-bin PSI/TV tests, unequal-size normalized-population checks, target/profile-kind checks, exact-label checks, configuration/source freshness and immutable-report checks, plus deterministic stale-request handling. A target-kind defect was corrected: datetime/unknown targets no longer fall through to categorical TV, and profiled semantic kind takes precedence over dtype. Current verification: focused backend/API/report **42 passed, 26 warnings**; focused frontend/API **67 passed**; full backend **549 passed, 31 skipped, 376 warnings**; full frontend **144 passed, 1 unrelated existing failure**; TypeScript and production build passed (2,299 modules). Browser E2E was intentionally excluded. Partition membership/identity, entity overlap, reassignment and evaluation-population qualification remain outside this descriptive tool and remain unverified here.
+
+Added deterministic synthetic acceptance fixtures for identical distributions, measured-zero PSI/TV, a known numeric shift (independent five-bin PSI oracle), categorical TV 0.30 and new-category TV 0.50, unequal population sizes (100 versus 200), incompatible/missing schemas, all-null and constant features. API negative coverage now includes missing/nonexistent dataset selections. Focused backend/API: **22 passed**; targeted frontend/API: **64 passed**. Final backend suite: **538 passed, 31 skipped, 375 warnings (160.65s)**. TypeScript and production build passed (2,298 modules). Full frontend: **141 passed, 1 unrelated existing `FindingEvidencePanel` assertion failure**. Browser E2E was explicitly excluded and no live application resources were used. This verifies service/API behavior but does not complete actual browser acceptance; module readiness remains **PARTIALLY READY**. Details and eight-test matrix: `update.d/2026-12-11-distribution-shift-comprehensive-acceptance-and-defect-closure.md`.
+## Universal comparison integration closure — December 11, 2026
+
+The current closure pass added explicit full-dataset and selected-pair partition percentages, collision rejection for ambiguous legacy typed labels, canonical dataset artifact path containment, and shared request-generation handling for Distribution Shift. Task type remains evaluation-scoped rather than authoritative dataset metadata; numeric classification is unqualified. Partition membership/evaluation estimand evidence remains purpose-specific and Phase 7F stays fail-closed. Final backend: 557 passed, 32 skipped, 376 warnings; frontend: 148 passed; TypeScript and 2,299-module build passed. Browser E2E was excluded. Overall readiness remains PARTIALLY READY. See `update.d/2026-12-11-distribution-shift-partition-comparison-universal-integration-and-final-closure.md`.

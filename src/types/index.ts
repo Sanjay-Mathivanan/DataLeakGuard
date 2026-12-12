@@ -624,11 +624,13 @@ export interface DistributionShift {
   }[];
   featureShifts: {
     featureName: string;
-    driftScore: number;
-    metricKind: 'PSI' | 'Distribution delta';
+    driftScore: number | null;
+    metricKind: 'PSI' | 'Distribution delta' | 'Unavailable';
     threshold: number | null;
-    status: 'Nominal' | 'Shift Detected' | 'Requires Review' | 'Recorded';
+    status: 'Nominal' | 'Shift Detected' | 'Requires Review' | 'Recorded' | 'Unavailable' | 'Insufficient data';
+    reason?: string;
   }[];
+  provenance?: Record<string, unknown>;
 }
 
 export interface MetricComparison {
@@ -646,6 +648,26 @@ export interface ImpactAnalysis {
   metrics: MetricComparison[];
   /** Raw values returned by the persisted impact-metrics API; no before/after inference. */
   recordedMetrics?: Record<string, number>;
+  /** Versioned backend evidence is retained without rewriting dynamic detector/partition keys. */
+  analysis?: Record<string, unknown>;
+  modelEvaluationReferences?: {
+    status: 'available' | 'not_performed';
+    evaluations: Array<{
+      evaluationId: string;
+      modelArtifactId: string;
+      evidenceOrigin: string;
+      taskType?: string;
+      evaluatedSamples?: number;
+      metrics: Record<string, number>;
+    }>;
+    pairs: Array<{
+      baselineEvaluationId: string;
+      postRemediationEvaluationId: string;
+      compatibility: { status: 'COMPARABLE' | 'DESCRIPTIVE_ONLY'; reasons: string[] };
+      metricDifferences: Record<string, number> | null;
+      causalClaimSupported: false;
+    }>;
+  };
   evaluationInflationSummary: {
     accuracyDifference: number;
     f1Difference: number;
@@ -766,9 +788,9 @@ export interface ModelEvaluationComparison {
   baselineEvaluationId: string;
   correctedEvaluationId: string;
   datasetId: string;
-  comparison: {
-    metricDeltas: Record<string, number>;
-    percentageChanges: Record<string, number>;
+  comparison?: {
+    metricDeltas?: Record<string, number | null>;
+    percentageChanges?: Record<string, number | null>;
     pValues?: Record<string, number>;
     significance?: Record<string, boolean>;
     baselineMetrics?: EvaluationMetrics;
@@ -777,6 +799,22 @@ export interface ModelEvaluationComparison {
       delta: number[][];
       baselineShape: number[];
     } | { error: string };
+    percentagePointDifferences?: Record<string, number | null>;
+    metricDirections?: Record<string, 'higher_is_better' | 'lower_is_better'>;
+    taskType?: string;
+    compatibility?: {
+      status: 'COMPARABLE' | 'DESCRIPTIVE_ONLY' | 'MATCHED_COMPARISON_UNAVAILABLE';
+      reasons: string[];
+      warnings?: string[];
+      verifiedConditions?: string[];
+      failedConditions?: string[];
+      populationRelationship?: string;
+      causalClaimSupported?: false;
+    };
+    comparisonMode?: string;
+    matchedRecordComparison?: Record<string, unknown>;
+    metricPerformance?: Record<string, unknown>;
+    performanceAssessment?: string;
   };
   conclusion: ComparisonConclusion;
   createdAt: string;
