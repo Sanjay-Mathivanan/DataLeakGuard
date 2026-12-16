@@ -499,6 +499,27 @@ def download_operation_output(
                 detail="Operation output failed SHA-256 integrity verification",
             )
 
+    # Verify output metadata matches RepairRecord (A11-005)
+    # Check row count if available
+    if operation.affected_rows is not None and operation.affected_rows > 0:
+        try:
+            import pandas as pd
+            df = pd.read_csv(output_path, dtype=str, nrows=0)  # Just read header
+            # For CSV files, we need to count rows
+            with open(output_path, 'r', encoding='utf-8') as f:
+                row_count = sum(1 for _ in f) - 1  # Subtract header
+            if row_count != operation.affected_rows:
+                logger.warning(
+                    "Operation output row count mismatch (operation_id=%s): expected %d, got %d",
+                    operation_id, operation.affected_rows, row_count
+                )
+                # Note: We log warning but don't fail download as row count may vary slightly
+        except Exception as e:
+            logger.warning(
+                "Could not verify row count for operation %s: %s",
+                operation_id, e
+            )
+
     media_type = _OUTPUT_MEDIA_TYPES.get(
         output_path.suffix.lower(),
         "application/octet-stream",

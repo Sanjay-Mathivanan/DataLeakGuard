@@ -52,6 +52,7 @@ def create_remediation_preview(
         dataset=dataset,
         actions=request.actions,
         db=db,
+        source_operation_id=request.source_operation_id,
     )
     plan = result.get("plan", {})
     record_user_event(

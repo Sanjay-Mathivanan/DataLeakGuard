@@ -3,6 +3,84 @@ from fastapi import status
 from app.db import leakage_models
 
 
+@pytest.mark.parametrize(
+    ("fixture_name", "target_column", "feature_column", "target_values"),
+    [
+        (
+            "binary",
+            "binary_outcome",
+            "binary_snapshot",
+            [0, 1, 0, 1],
+        ),
+        (
+            "multiclass",
+            "triage_category",
+            "category_snapshot",
+            ["amber", "blue", "green", "amber"],
+        ),
+        (
+            "regression",
+            "continuous_measure",
+            "measure_snapshot",
+            [1.25, 8.5, 2.75, 11.0],
+        ),
+    ],
+)
+def test_exact_target_copy_detection_across_target_domains(
+    client,
+    test_db,
+    fixture_name,
+    target_column,
+    feature_column,
+    target_values,
+):
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        {
+            target_column: target_values,
+            feature_column: target_values,
+        }
+    )
+    upload = client.post(
+        "/api/v1/datasets",
+        data={
+            "name": f"{fixture_name} arbitrary-schema target fixture",
+            "type": "tabular",
+            "format": "CSV",
+            "description": "Target leakage must not depend on task/domain names",
+        },
+        files={
+            "file": (
+                f"{fixture_name}.csv",
+                frame.to_csv(index=False).encode("utf-8"),
+                "text/csv",
+            )
+        },
+    )
+    assert upload.status_code == status.HTTP_201_CREATED, upload.text
+
+    analysis = client.post(
+        f"/api/v1/datasets/{upload.json()['id']}/analyze/leakage",
+        json={
+            "target_column": target_column,
+            "split_strategy": "none",
+            "configuration_confirmed": True,
+        },
+    )
+    assert analysis.status_code == status.HTTP_200_OK, analysis.text
+    target_findings = [
+        finding
+        for finding in analysis.json()["findings"]
+        if finding["finding_type"] == "target_leakage"
+    ]
+    assert len(target_findings) == 1
+    evidence = target_findings[0]["evidence"]
+    assert evidence["target_column"] == target_column
+    assert evidence["feature_column"] == feature_column
+    assert evidence["classification"] == "confirmed_exact_copy"
+
+
 def test_exact_target_duplicate_detected(client, test_db):
     # Dataset with exact target duplication
     # target,leaked_feature

@@ -1,12 +1,13 @@
 import hashlib
 import io
+import json
 
 import pandas as pd
 import pytest
 
 import app.db.session
 from app.db import leakage_models, models
-from app.utils.file_storage import ORIGINAL_DIR
+from app.utils.file_storage import ORIGINAL_DIR, PROCESSED_DIR
 from app.utils.row_hashing import hash_row
 
 
@@ -79,10 +80,12 @@ def set_analysis_configuration(
         db.close()
 
 
-def preview(client, dataset_id: str, actions: list[dict]) -> dict:
+def preview(
+    client, dataset_id: str, actions: list[dict], *, source_operation_id: str | None = None
+) -> dict:
     response = client.post(
         f"/api/v1/datasets/{dataset_id}/remediation-plans/preview",
-        json={"actions": actions},
+        json={"actions": actions, **({"source_operation_id": source_operation_id} if source_operation_id else {})},
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -96,6 +99,155 @@ def execute(client, dataset_id: str, result: dict, *, confirmed: bool = True):
             "confirmed": confirmed,
         },
     )
+
+
+def _joint_constraint_fixture(client, name: str) -> dict:
+    dataset = upload_csv(
+        client,
+        name,
+        "id,entity_id,event_time,label,partition\n"
+        "1,A,2020-01-01,a,train\n"
+        "2,A,2020-01-02,b,test\n"
+        "3,B,2020-01-05,a,train\n"
+        "4,B,2020-01-06,b,test\n"
+        "5,C,2020-01-02,a,train\n"
+        "6,D,2020-01-05,b,test\n",
+    )
+    set_analysis_configuration(
+        dataset["id"],
+        target_column="label",
+        entity_column="entity_id",
+        time_column="event_time",
+        split_column="partition",
+        split_strategy={"strategy": "existing", "test_ratio": 0.5, "random_seed": 17},
+    )
+    return dataset
+
+
+def _original_dataset_digest(dataset: dict) -> str:
+    return hashlib.sha256(
+        (ORIGINAL_DIR / dataset["storage_filename"]).read_bytes()
+    ).hexdigest()
+
+
+def _add_joint_group_finding(dataset_id: str, finding_id: str) -> None:
+    add_finding(
+        dataset_id,
+        finding_id,
+        "entity_overlap",
+        {
+            "entity_columns": ["entity_id"],
+            "entity_values": {"entity_id": "A"},
+            "split_column": "partition",
+            "splits": ["train", "test"],
+            "row_indices": {"train": [0], "test": [1]},
+        },
+    )
+
+
+def _add_joint_temporal_finding(dataset_id: str, finding_id: str) -> None:
+    add_finding(
+        dataset_id,
+        finding_id,
+        "temporal_leakage",
+        {
+            "time_column": "event_time",
+            "split_column": "partition",
+            "detection": "temporal_overlap",
+            "splits": {
+                "train": {
+                    "min_time": "2020-01-01T00:00:00",
+                    "max_time": "2020-01-05T00:00:00",
+                    "valid_rows": 3,
+                },
+                "test": {
+                    "min_time": "2020-01-02T00:00:00",
+                    "max_time": "2020-01-06T00:00:00",
+                    "valid_rows": 3,
+                },
+            },
+            "invalid_timestamp_rows": 0,
+        },
+    )
+
+
+def _add_temporal_finding_for_artifact(
+    dataset_id: str, finding_id: str, frame: pd.DataFrame
+) -> None:
+    splits = {}
+    for label in ("train", "test"):
+        times = pd.to_datetime(
+            frame.loc[frame["partition"] == label, "event_time"], utc=True
+        ).dt.tz_convert(None)
+        splits[label] = {
+            "min_time": times.min().isoformat(),
+            "max_time": times.max().isoformat(),
+            "valid_rows": len(times),
+        }
+    add_finding(
+        dataset_id,
+        finding_id,
+        "temporal_leakage",
+        {
+            "time_column": "event_time",
+            "split_column": "partition",
+            "detection": "temporal_overlap",
+            "splits": splits,
+            "invalid_timestamp_rows": 0,
+            "missing_split_rows": 0,
+            "earlier_split": "train",
+            "later_split": "test",
+        },
+    )
+
+
+def _add_group_finding_for_artifact(
+    dataset_id: str, finding_id: str, frame: pd.DataFrame
+) -> None:
+    groups = frame.groupby("entity_id", sort=False)["partition"].agg(list)
+    overlapping = next(
+        (entity for entity, partitions in groups.items() if len(set(partitions)) > 1),
+        None,
+    )
+    assert overlapping is not None, "Fixture must contain a cross-partition entity"
+    positions = [
+        index for index, value in enumerate(frame["entity_id"]) if value == overlapping
+    ]
+    by_partition = {
+        label: [index for index in positions if frame["partition"].iloc[index] == label]
+        for label in ("train", "test")
+    }
+    add_finding(
+        dataset_id,
+        finding_id,
+        "entity_overlap",
+        {
+            "entity_columns": ["entity_id"],
+            "entity_values": {"entity_id": str(overlapping)},
+            "split_column": "partition",
+            "splits": ["train", "test"],
+            "row_indices": by_partition,
+        },
+    )
+
+
+def _assert_joint_constraints(client, dataset_id: str, result: dict) -> dict:
+    completed = execute(client, dataset_id, result)
+    assert completed.status_code == 201, completed.text
+    output = client.get(
+        f"/api/v1/operations/{result['id']}/remediation-artifacts/dataset"
+    )
+    assert output.status_code == 200
+    frame = pd.read_csv(io.BytesIO(output.content), dtype=str)
+    assert frame.groupby("entity_id")["partition"].nunique().max() == 1
+    train_times = pd.to_datetime(frame.loc[frame["partition"] == "train", "event_time"])
+    test_times = pd.to_datetime(frame.loc[frame["partition"] == "test", "event_time"])
+    assert not train_times.empty and not test_times.empty
+    assert train_times.max() < test_times.min()
+    checks = completed.json()["plan"]["verification"]["checks"]
+    assert checks["entity_groups_separated"] is True
+    assert checks["chronological_order_verified"] is True
+    return completed.json()
 
 
 def test_exact_duplicate_plan_preserves_source_and_generates_verified_artifacts(client):
@@ -401,6 +553,692 @@ def test_temporal_finding_requires_and_verifies_confirmed_chronological_cutoff(c
     ]
 
 
+def test_sequential_group_then_chronological_repair_preserves_both_constraints(client):
+    dataset = _joint_constraint_fixture(client, "sequential group then chronology")
+    source_digest = _original_dataset_digest(dataset)
+    _add_joint_group_finding(dataset["id"], "sequence-group-first")
+    group_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_group_split",
+            "finding_ids": ["sequence-group-first"],
+            "entity_column": "entity_id",
+            "split_column": "partition",
+            "target_column": "label",
+            "test_ratio": 0.5,
+            "random_seed": 17,
+        }],
+    )
+    first = execute(client, dataset["id"], group_plan)
+    assert first.status_code == 201, first.text
+    assert _original_dataset_digest(dataset) == source_digest
+    first_artifact = client.get(
+        f"/api/v1/operations/{group_plan['id']}/remediation-artifacts/dataset"
+    )
+    assert first_artifact.status_code == 200
+    first_frame = pd.read_csv(io.BytesIO(first_artifact.content), dtype=str)
+    _add_temporal_finding_for_artifact(
+        dataset["id"], "sequence-time-second", first_frame
+    )
+    temporal_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_chronological_split",
+            "finding_ids": ["sequence-time-second"],
+            "time_column": "event_time",
+            "split_column": "partition",
+            "cutoff": "2020-01-03",
+        }],
+        source_operation_id=group_plan["id"],
+    )
+    assert temporal_plan["source_operation_id"] == group_plan["id"]
+    assert temporal_plan["original_file_sha256"] == first.json()["output_file_sha256"]
+    assert {item["kind"] for item in temporal_plan["plan"]["split_configurations"]} == {
+        "group_aware", "chronological"
+    }
+    completed = _assert_joint_constraints(client, dataset["id"], temporal_plan)
+    final_artifact = client.get(
+        f"/api/v1/operations/{temporal_plan['id']}/remediation-artifacts/dataset"
+    )
+    assert final_artifact.status_code == 200
+    assert hashlib.sha256(final_artifact.content).hexdigest() == completed["output_file_sha256"]
+    final_frame = pd.read_csv(io.BytesIO(final_artifact.content), dtype=str)
+    first_frame = pd.read_csv(io.BytesIO(first_artifact.content), dtype=str)
+    assert len(final_frame) == len(first_frame)
+    assert _original_dataset_digest(dataset) == source_digest
+
+
+def test_sequential_chronological_then_group_repair_rejects_infeasible_artifact(client):
+    dataset = upload_csv(
+        client,
+        "sequential chronology then group",
+        "id,entity_id,event_time,label,partition\n"
+        "1,A,2020-01-01,a,train\n"
+        "2,B,2020-01-02,b,test\n"
+        "3,C,2020-01-03,a,train\n"
+        "4,A,2020-01-05,b,train\n"
+        "5,D,2020-01-06,a,test\n"
+        "6,E,2020-01-07,b,test\n",
+    )
+    set_analysis_configuration(
+        dataset["id"],
+        target_column="label",
+        entity_column="entity_id",
+        time_column="event_time",
+        split_column="partition",
+        split_strategy={"strategy": "existing", "test_ratio": 0.5, "random_seed": 17},
+    )
+    source_digest = _original_dataset_digest(dataset)
+    original = pd.read_csv(ORIGINAL_DIR / dataset["storage_filename"], dtype=str)
+    _add_temporal_finding_for_artifact(
+        dataset["id"], "sequence-time-first", original
+    )
+    temporal_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_chronological_split",
+            "finding_ids": ["sequence-time-first"],
+            "time_column": "event_time",
+            "split_column": "partition",
+            "cutoff": "2020-01-03",
+        }],
+    )
+    first = execute(client, dataset["id"], temporal_plan)
+    assert first.status_code == 201, first.text
+    assert _original_dataset_digest(dataset) == source_digest
+    first_artifact = client.get(
+        f"/api/v1/operations/{temporal_plan['id']}/remediation-artifacts/dataset"
+    )
+    assert first_artifact.status_code == 200
+    first_frame = pd.read_csv(io.BytesIO(first_artifact.content), dtype=str)
+    _add_group_finding_for_artifact(dataset["id"], "sequence-group-second", first_frame)
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/remediation-plans/preview",
+        json={
+            "source_operation_id": temporal_plan["id"],
+            "actions": [{
+            "action": "rebuild_group_split",
+            "finding_ids": ["sequence-group-second"],
+            "entity_column": "entity_id",
+            "split_column": "partition",
+            "target_column": "label",
+            "test_ratio": 0.5,
+            "random_seed": 17,
+            }],
+        },
+    )
+    assert response.status_code == 409
+    assert "No feasible joint split" in response.text
+    assert _original_dataset_digest(dataset) == source_digest
+
+
+def test_sequential_joint_repair_rejects_entity_groups_crossing_cutoff(client):
+    dataset = upload_csv(
+        client,
+        "infeasible sequential repair",
+        "id,entity_id,event_time,label,partition\n"
+        "1,A,2020-01-01,a,train\n"
+        "2,A,2020-01-05,b,test\n"
+        "3,B,2020-01-04,a,train\n"
+        "4,C,2020-01-02,b,test\n",
+    )
+    set_analysis_configuration(
+        dataset["id"],
+        target_column="label",
+        entity_column="entity_id",
+        time_column="event_time",
+        split_column="partition",
+        split_strategy={"strategy": "existing", "test_ratio": 0.5, "random_seed": 17},
+    )
+    source_digest = _original_dataset_digest(dataset)
+    _add_joint_group_finding(dataset["id"], "sequence-infeasible-group")
+    group_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_group_split",
+            "finding_ids": ["sequence-infeasible-group"],
+            "entity_column": "entity_id",
+            "split_column": "partition",
+            "target_column": "label",
+            "test_ratio": 0.5,
+            "random_seed": 17,
+        }],
+    )
+    assert execute(client, dataset["id"], group_plan).status_code == 201
+    assert _original_dataset_digest(dataset) == source_digest
+    add_finding(
+        dataset["id"],
+        "sequence-infeasible-time",
+        "temporal_leakage",
+        {
+            "time_column": "event_time",
+            "split_column": "partition",
+            "detection": "temporal_overlap",
+            "splits": {
+                "train": {
+                    "min_time": "2020-01-01T00:00:00",
+                    "max_time": "2020-01-04T00:00:00",
+                    "valid_rows": 2,
+                },
+                "test": {
+                    "min_time": "2020-01-02T00:00:00",
+                    "max_time": "2020-01-05T00:00:00",
+                    "valid_rows": 2,
+                },
+            },
+            "invalid_timestamp_rows": 0,
+        },
+    )
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/remediation-plans/preview",
+        json={"actions": [{
+            "action": "rebuild_chronological_split",
+            "finding_ids": ["sequence-infeasible-time"],
+            "time_column": "event_time",
+            "split_column": "partition",
+            "cutoff": "2020-01-03",
+        }]},
+    )
+    assert response.status_code == 409
+    assert "No feasible joint split" in response.text
+    assert _original_dataset_digest(dataset) == source_digest
+
+
+def test_artifact_chain_preserves_duplicate_removal_and_joint_constraints(client):
+    dataset = upload_csv(
+        client,
+        "removed row artifact chain",
+        "id,entity_id,event_time,label,partition\n"
+        "1,A,2020-01-01,a,train\n"
+        "2,A,2020-01-02,b,test\n"
+        "3,B,2020-01-05,a,train\n"
+        "4,B,2020-01-06,b,test\n"
+        "5,C,2020-01-02,a,train\n"
+        "6,D,2020-01-05,b,test\n"
+        "duplicate-copy,A,2020-01-01,a,train\n",
+    )
+    set_analysis_configuration(
+        dataset["id"],
+        target_column="label",
+        entity_column="entity_id",
+        time_column="event_time",
+        split_column="partition",
+        split_strategy={"strategy": "existing", "test_ratio": 0.5, "random_seed": 17},
+    )
+    original_path = ORIGINAL_DIR / dataset["storage_filename"]
+    original_bytes = original_path.read_bytes()
+    original_frame = pd.read_csv(io.BytesIO(original_bytes), dtype=str)
+
+    duplicate_hash = hash_row(original_frame.drop(columns=["id"]).iloc[0])
+    add_finding(
+        dataset["id"],
+        "artifact-chain-duplicate",
+        "exact_duplicate",
+        {
+            "hash": duplicate_hash,
+            "duplicate_count": 2,
+            "row_indices": [0, len(original_frame) - 1],
+            "hash_excluded_columns": ["id"],
+        },
+    )
+    duplicate_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "exact_duplicate_keep_first",
+            "finding_ids": ["artifact-chain-duplicate"],
+        }],
+    )
+    duplicate_done = execute(client, dataset["id"], duplicate_plan)
+    assert duplicate_done.status_code == 201, duplicate_done.text
+    duplicate_artifact_response = client.get(
+        f"/api/v1/operations/{duplicate_plan['id']}/remediation-artifacts/dataset"
+    )
+    duplicate_artifact_bytes = duplicate_artifact_response.content
+    duplicate_artifact = pd.read_csv(io.BytesIO(duplicate_artifact_bytes), dtype=str)
+    assert len(duplicate_artifact) == len(original_frame) - 1
+    assert "duplicate-copy" not in duplicate_artifact["id"].tolist()
+    duplicate_artifact_path = PROCESSED_DIR / duplicate_done.json()["output_filename"]
+
+    _add_group_finding_for_artifact(
+        dataset["id"], "artifact-chain-group", duplicate_artifact
+    )
+    group_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_group_split",
+            "finding_ids": ["artifact-chain-group"],
+            "entity_column": "entity_id",
+            "split_column": "partition",
+            "target_column": "label",
+            "test_ratio": 0.5,
+            "random_seed": 37,
+        }],
+        source_operation_id=duplicate_plan["id"],
+    )
+    assert group_plan["original_file_sha256"] == duplicate_done.json()["output_file_sha256"]
+    group_done = execute(client, dataset["id"], group_plan)
+    assert group_done.status_code == 201, group_done.text
+    group_artifact_response = client.get(
+        f"/api/v1/operations/{group_plan['id']}/remediation-artifacts/dataset"
+    )
+    group_artifact_bytes = group_artifact_response.content
+    group_artifact = pd.read_csv(io.BytesIO(group_artifact_bytes), dtype=str)
+    assert len(group_artifact) == len(original_frame) - 1
+    assert "duplicate-copy" not in group_artifact["id"].tolist()
+    group_artifact_path = PROCESSED_DIR / group_done.json()["output_filename"]
+
+    _add_temporal_finding_for_artifact(
+        dataset["id"], "artifact-chain-time", group_artifact
+    )
+    temporal_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_chronological_split",
+            "finding_ids": ["artifact-chain-time"],
+            "time_column": "event_time",
+            "split_column": "partition",
+            "cutoff": "2020-01-03",
+        }],
+        source_operation_id=group_plan["id"],
+    )
+    assert temporal_plan["original_file_sha256"] == group_done.json()["output_file_sha256"]
+    temporal_done = execute(client, dataset["id"], temporal_plan)
+    assert temporal_done.status_code == 201, temporal_done.text
+    final_response = client.get(
+        f"/api/v1/operations/{temporal_plan['id']}/remediation-artifacts/dataset"
+    )
+    final_frame = pd.read_csv(io.BytesIO(final_response.content), dtype=str)
+    assert len(final_frame) == len(original_frame) - 1
+    assert "duplicate-copy" not in final_frame["id"].tolist()
+    assert final_frame.groupby("entity_id")["partition"].nunique().max() == 1
+    assert pd.to_datetime(final_frame.loc[final_frame["partition"] == "train", "event_time"]).max() < pd.to_datetime(
+        final_frame.loc[final_frame["partition"] == "test", "event_time"]
+    ).min()
+    assert duplicate_artifact_path.read_bytes() == duplicate_artifact_bytes
+    assert group_artifact_path.read_bytes() == group_artifact_bytes
+    assert original_path.read_bytes() == original_bytes
+    assert hashlib.sha256(final_response.content).hexdigest() == temporal_done.json()["output_file_sha256"]
+
+
+def test_cumulative_duplicate_then_target_repair_preserves_prior_output(client):
+    headers = [
+        "customer_id", "income", "loan_amount", "credit_score",
+        "debt_ratio", "loan_repaid", "outcome_copy", "partition",
+    ]
+    rows: list[list[str]] = []
+    for index in range(100):
+        target = "1" if index % 2 else "0"
+        rows.append([
+            f"customer-{index:03d}", str(30000 + index * 100),
+            str(5000 + index * 25), str(600 + index % 100),
+            f"{0.1 + (index % 20) / 100:.2f}", target, target,
+            "train" if index < 80 else "test",
+        ])
+    for index in range(5):
+        duplicate = rows[index].copy()
+        rows.append(duplicate)
+    csv_text = ",".join(headers) + "\n" + "\n".join(
+        ",".join(row) for row in rows
+    ) + "\n"
+    dataset = upload_csv(client, "cumulative synthetic repair", csv_text)
+    source_path = ORIGINAL_DIR / dataset["storage_filename"]
+    original_bytes = source_path.read_bytes()
+    original_sha256 = hashlib.sha256(original_bytes).hexdigest()
+    original = pd.read_csv(io.BytesIO(original_bytes), dtype=str)
+
+    duplicate_ids = []
+    for index in range(5):
+        finding_id = f"cumulative-duplicate-{index}"
+        duplicate_ids.append(finding_id)
+        duplicate_hash = hash_row(original.drop(columns=["partition"]).iloc[index])
+        add_finding(
+            dataset["id"],
+            finding_id,
+            "exact_duplicate",
+            {
+                "hash": duplicate_hash,
+                "duplicate_count": 2,
+                "row_indices": [index, 100 + index],
+                "hash_excluded_columns": ["partition"],
+            },
+        )
+    add_finding(
+        dataset["id"],
+        "cumulative-target-copy",
+        "target_leakage",
+        {
+            "target_column": "loan_repaid",
+            "feature_column": "outcome_copy",
+            "detection": "exact_target_duplicate",
+            "matching_rows": 105,
+            "total_valid_rows": 105,
+        },
+    )
+
+    duplicate_plan = preview(client, dataset["id"], [{
+        "action": "exact_duplicate_keep_first",
+        "finding_ids": duplicate_ids,
+    }])
+    assert duplicate_plan["plan"]["original_file_sha256"] == original_sha256
+    duplicate_done = execute(client, dataset["id"], duplicate_plan)
+    assert duplicate_done.status_code == 201, duplicate_done.text
+    duplicate_download = client.get(
+        f"/api/v1/operations/{duplicate_plan['id']}/remediation-artifacts/dataset"
+    )
+    assert duplicate_download.status_code == 200
+    first_bytes = duplicate_download.content
+    first = pd.read_csv(io.BytesIO(first_bytes), dtype=str)
+    assert first.shape == (100, 8)
+    assert first["partition"].value_counts().to_dict() == {"train": 80, "test": 20}
+    assert source_path.read_bytes() == original_bytes
+
+    target_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "exclude_target_features",
+            "finding_ids": ["cumulative-target-copy"],
+            "target_column": "loan_repaid",
+            "feature_columns": ["outcome_copy"],
+        }],
+        source_operation_id=duplicate_plan["id"],
+    )
+    assert target_plan["source_operation_id"] == duplicate_plan["id"]
+    assert target_plan["plan"]["original_file_sha256"] == duplicate_done.json()["output_file_sha256"]
+    target_done = execute(client, dataset["id"], target_plan)
+    assert target_done.status_code == 201, target_done.text
+    final_download = client.get(
+        f"/api/v1/operations/{target_plan['id']}/remediation-artifacts/dataset"
+    )
+    assert final_download.status_code == 200
+    final = pd.read_csv(io.BytesIO(final_download.content), dtype=str)
+    assert final.shape == (100, 7)
+    assert "outcome_copy" not in final.columns
+    assert final["customer_id"].nunique() == 100
+    assert final["partition"].value_counts().to_dict() == {"train": 80, "test": 20}
+    assert source_path.read_bytes() == original_bytes
+    assert pd.read_csv(io.BytesIO(first_bytes), dtype=str).shape == (100, 8)
+    assert target_done.json()["output_file_sha256"] == hashlib.sha256(final_download.content).hexdigest()
+
+    db = app.db.session.TestingSessionLocal()
+    try:
+        duplicate_record = db.query(models.RepairRecord).filter_by(
+            id=duplicate_plan["id"]
+        ).one()
+        target_record = db.query(models.RepairRecord).filter_by(
+            id=target_plan["id"]
+        ).one()
+        duplicate_lineage = duplicate_record.operation_metadata["artifact_lineage"]
+        target_lineage = target_record.operation_metadata["artifact_lineage"]
+        duplicate_identity_ref = duplicate_record.operation_metadata["record_identity_evidence"]
+        target_identity_ref = target_record.operation_metadata["record_identity_evidence"]
+        assert duplicate_lineage["parent_operation_id"] is None
+        assert duplicate_lineage["output_sha256"] == duplicate_done.json()["output_file_sha256"]
+        assert target_lineage["parent_operation_id"] == duplicate_plan["id"]
+        assert target_lineage["parent_sha256"] == duplicate_done.json()["output_file_sha256"]
+        assert target_lineage["output_sha256"] == target_done.json()["output_file_sha256"]
+        assert duplicate_identity_ref["status"] == target_identity_ref["status"] == "verified"
+        assert duplicate_identity_ref["original_sha256"] == target_identity_ref["original_sha256"] == original_sha256
+        duplicate_identity_evidence = json.loads(
+            (PROCESSED_DIR / duplicate_identity_ref["filename"]).read_text(encoding="utf-8")
+        )
+        target_identity_evidence = json.loads(
+            (PROCESSED_DIR / target_identity_ref["filename"]).read_text(encoding="utf-8")
+        )
+        assert duplicate_identity_evidence["row_count"] == 100
+        # Identical source records at distinct ordinals retain distinct identities;
+        # the duplicate occurrence is recorded as removed.
+        original_identity = lambda ordinal: hashlib.sha256(json.dumps(
+            {"source_sha256": original_sha256, "source_row_position": ordinal},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        retained_ids = {item["identity"] for item in duplicate_identity_evidence["retained_records"]}
+        assert original_identity(0) in retained_ids
+        assert original_identity(100) not in retained_ids
+        assert original_identity(0) != original_identity(100)
+        assert set(duplicate_identity_evidence["removed_record_ids"]) == {
+            original_identity(100 + index) for index in range(5)
+        }
+        assert target_identity_evidence["retained_records"] == duplicate_identity_evidence["retained_records"]
+    finally:
+        db.close()
+
+    db = app.db.session.TestingSessionLocal()
+    try:
+        stored_dataset = db.query(models.Dataset).filter_by(id=dataset["id"]).one()
+        stored_dataset.profile = {
+            **(stored_dataset.profile if isinstance(stored_dataset.profile, dict) else {}),
+            "analysis_columns": {
+                "configuration_confirmed": True,
+                "split_column": "partition",
+                "target_column": "loan_repaid",
+                "entity_columns": ["customer_id"],
+                "duplicate_exclusion_columns": ["partition"],
+                "contamination_key_columns": [],
+            },
+        }
+        db.commit()
+    finally:
+        db.close()
+
+    impact = client.get(
+        f"/api/v1/impact-metrics/{dataset['id']}",
+        params={"repair_operation_id": target_plan["id"]},
+    )
+    assert impact.status_code == 200, impact.text
+    impact_rows = impact.json()["analysis"]["rows"]
+    assert impact_rows["verified_retained_count"]["value"] == 100
+    assert impact_rows["unique_affected"]["value"] == 5
+    assert impact_rows["removed_count"]["value"] == 5
+    assert impact_rows["quarantined_count"]["value"] == 0
+    assert impact_rows["identity_coverage"]["value"] == 1.0
+    assert impact.json()["analysis"]["operations"]["selected_lineage_affected_rows_operation_sum"] == 5
+    partition_transitions = impact.json()["analysis"]["partition_impact"]["record_transitions"]
+    assert partition_transitions["status"] == "measured"
+    assert partition_transitions["dispositions_by_original_partition"] == {
+        "test": {
+            "original_records": 20,
+            "retained_records": 20,
+            "reassigned_records": 0,
+            "removed_records": 0,
+            "quarantined_records": 0,
+        },
+        "train": {
+            "original_records": 85,
+            "retained_records": 80,
+            "reassigned_records": 0,
+            "removed_records": 5,
+            "quarantined_records": 0,
+        },
+    }
+
+    verification_response = client.post(
+        f"/api/v1/impact-metrics/{dataset['id']}/verify",
+        json={"repair_operation_id": target_plan["id"]},
+    )
+    assert verification_response.status_code == 200, verification_response.text
+    verification = verification_response.json()["analysis"]
+    assert verification["before"]["by_detector"]["exact_duplicate"] == 5
+    assert verification["after"]["by_detector"].get("exact_duplicate", 0) == 0
+    assert verification["verified_resolved_findings"]["status"] == "measured"
+    detector_resolutions = [
+        result["verified_resolved_findings"]
+        for result in verification["detector_finding_matches"].values()
+        if result["status"] == "measured"
+    ]
+    assert verification["verified_resolved_findings"]["value"] == sum(detector_resolutions)
+    assert verification["verified_resolved_findings"]["value"] >= 1
+    detector_residuals = [
+        result["residual_matched_findings"]
+        for result in verification["detector_finding_matches"].values()
+        if result["status"] == "measured"
+    ]
+    assert verification["residual_matched_findings"]["value"] == sum(detector_residuals)
+    assert verification["residual_matched_findings"]["value"] <= verification["after"]["total"]
+    assert verification["newly_introduced_findings"]["value"] == 0
+
+    # An intentional independent repair still reads the immutable upload.
+    independent_finding = "cumulative-target-copy-independent"
+    add_finding(
+        dataset["id"],
+        independent_finding,
+        "target_leakage",
+        {
+            "target_column": "loan_repaid",
+            "feature_column": "outcome_copy",
+            "detection": "exact_target_duplicate",
+            "matching_rows": 105,
+            "total_valid_rows": 105,
+        },
+    )
+    independent_plan = preview(client, dataset["id"], [{
+        "action": "exclude_target_features",
+        "finding_ids": [independent_finding],
+        "target_column": "loan_repaid",
+        "feature_columns": ["outcome_copy"],
+    }])
+    assert independent_plan["source_operation_id"] is None
+    assert independent_plan["plan"]["original_file_sha256"] == original_sha256
+    independent_done = execute(client, dataset["id"], independent_plan)
+    assert independent_done.status_code == 201, independent_done.text
+    independent_bytes = client.get(
+        f"/api/v1/operations/{independent_plan['id']}/remediation-artifacts/dataset"
+    ).content
+    independent_frame = pd.read_csv(io.BytesIO(independent_bytes), dtype=str)
+    assert independent_frame.shape == (105, 7)
+    assert final.shape == (100, 7)
+    assert source_path.read_bytes() == original_bytes
+
+
+def test_repair_artifact_source_is_dataset_scoped_and_hash_verified(client):
+    dataset = _joint_constraint_fixture(client, "artifact source validation")
+    _add_joint_group_finding(dataset["id"], "artifact-source-group")
+    plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_group_split",
+            "finding_ids": ["artifact-source-group"],
+            "entity_column": "entity_id",
+            "split_column": "partition",
+            "target_column": "label",
+            "test_ratio": 0.5,
+            "random_seed": 23,
+        }],
+    )
+    completed = execute(client, dataset["id"], plan)
+    assert completed.status_code == 201, completed.text
+    artifact_name = completed.json()["output_filename"]
+    artifact_path = PROCESSED_DIR / artifact_name
+    assert hashlib.sha256(artifact_path.read_bytes()).hexdigest() == completed.json()["output_file_sha256"]
+    db = app.db.session.TestingSessionLocal()
+    try:
+        original_owner_id = db.query(models.User).filter_by(
+            email="test-owner@example.test"
+        ).one().id
+        stored = db.query(models.RepairRecord).filter(
+            models.RepairRecord.id == plan["id"]
+        ).one()
+        lineage = stored.operation_metadata["artifact_lineage"]
+        assert lineage["parent_operation_id"] is None
+        assert lineage["parent_sha256"] == _original_dataset_digest(dataset)
+        assert lineage["output_sha256"] == completed.json()["output_file_sha256"]
+        assert all(
+            item["content_sha256"] == completed.json()["output_file_sha256"]
+            for item in lineage["active_constraints"]
+        )
+    finally:
+        db.close()
+
+    artifact_frame = pd.read_csv(artifact_path, dtype=str)
+    _add_temporal_finding_for_artifact(
+        dataset["id"], "artifact-source-stale-preview", artifact_frame
+    )
+    child_plan = preview(
+        client,
+        dataset["id"],
+        [{
+            "action": "rebuild_chronological_split",
+            "finding_ids": ["artifact-source-stale-preview"],
+            "time_column": "event_time",
+            "split_column": "partition",
+            "cutoff": "2020-01-03",
+        }],
+        source_operation_id=plan["id"],
+    )
+    previewed_artifact = artifact_path.read_bytes()
+    artifact_path.write_bytes(previewed_artifact + b"\n")
+    stale_child = execute(client, dataset["id"], child_plan)
+    assert stale_child.status_code == 409
+    assert artifact_path.read_bytes() == previewed_artifact + b"\n"
+    artifact_path.write_bytes(previewed_artifact)
+
+    other_dataset = upload_csv(client, "different owned dataset", "id,value\n1,x\n")
+    inaccessible = client.post(
+        f"/api/v1/datasets/{other_dataset['id']}/remediation-plans/preview",
+        json={
+            "source_operation_id": plan["id"],
+            "actions": [{
+                "action": "review_only",
+                "finding_ids": ["not-used"],
+            }],
+        },
+    )
+    assert inaccessible.status_code == 404
+
+    db = app.db.session.TestingSessionLocal()
+    try:
+        foreign_owner = models.User(
+            id="artifact-source-foreign-owner",
+            email="artifact-source-foreign@example.test",
+            display_name="Foreign artifact owner",
+            password_hash="test-only",
+        )
+        db.add(foreign_owner)
+        db.flush()
+        saved_dataset = db.query(models.Dataset).filter_by(id=dataset["id"]).one()
+        saved_dataset.owner_user_id = foreign_owner.id
+        db.commit()
+    finally:
+        db.close()
+    cross_owner = client.post(
+        f"/api/v1/datasets/{other_dataset['id']}/remediation-plans/preview",
+        json={
+            "source_operation_id": plan["id"],
+            "actions": [{"action": "review_only", "finding_ids": ["not-used"]}],
+        },
+    )
+    assert cross_owner.status_code == 404
+    db = app.db.session.TestingSessionLocal()
+    try:
+        saved_dataset = db.query(models.Dataset).filter_by(id=dataset["id"]).one()
+        saved_dataset.owner_user_id = original_owner_id
+        db.commit()
+    finally:
+        db.close()
+
+    artifact_path.write_bytes(artifact_path.read_bytes() + b"\n")
+    altered = client.post(
+        f"/api/v1/datasets/{dataset['id']}/remediation-plans/preview",
+        json={
+            "source_operation_id": plan["id"],
+            "actions": [{
+                "action": "review_only",
+                "finding_ids": ["artifact-source-group"],
+            }],
+        },
+    )
+    assert altered.status_code == 409
+    assert "hash validation failed" in altered.text
+
+
 def test_contamination_remediation_requires_explicit_retained_partition(client):
     dataset = upload_csv(
         client,
@@ -612,6 +1450,7 @@ def test_entity_overlap_quarantine_creates_separate_verified_quarantine_artifact
         [{
             "action": "quarantine_evidenced_rows",
             "finding_ids": ["entity-quarantine-finding"],
+            "entity_column": "patient_id",
         }],
     )
     assert result["plan"]["affected_source_row_positions_preview"] == [0, 1]
@@ -636,6 +1475,59 @@ def test_entity_overlap_quarantine_creates_separate_verified_quarantine_artifact
     assert cleaned.status_code == quarantined.status_code == 200
     assert pd.read_csv(io.BytesIO(cleaned.content))["patient_id"].tolist() == ["p2"]
     assert pd.read_csv(io.BytesIO(quarantined.content))["patient_id"].tolist() == ["p1", "p1"]
+    db = app.db.session.TestingSessionLocal()
+    try:
+        record = db.query(models.RepairRecord).filter_by(id=result["id"]).one()
+        identity_ref = record.operation_metadata["record_identity_evidence"]
+    finally:
+        db.close()
+    assert identity_ref["status"] == "verified"
+    evidence = json.loads((PROCESSED_DIR / identity_ref["filename"]).read_text(encoding="utf-8"))
+    assert len(evidence["quarantined_record_ids"]) == 2
+    assert evidence["quarantined_record_ids"] == evidence["removed_record_ids"]
+    impact = client.get(
+        f"/api/v1/impact-metrics/{dataset['id']}",
+        params={"repair_operation_id": result["id"]},
+    )
+    assert impact.status_code == 200, impact.text
+    impact_rows = impact.json()["analysis"]["rows"]
+    assert impact_rows["removed_count"]["value"] == 2
+    assert impact_rows["quarantined_count"]["value"] == 2
+    assert impact_rows["unique_affected_entities"]["value"] == 1
+    assert impact_rows["removed_quarantined_overlap"]["categories_overlap"] is True
+
+    quarantine_bytes = quarantined.content
+    add_finding(
+        dataset["id"],
+        "post-quarantine-review",
+        "temporal_leakage",
+        {"review_only": True},
+    )
+    followup = preview(
+        client,
+        dataset["id"],
+        [{"action": "review_only", "finding_ids": ["post-quarantine-review"]}],
+        source_operation_id=result["id"],
+    )
+    assert followup["original_file_sha256"] == operation["output_file_sha256"]
+    followup_done = execute(client, dataset["id"], followup)
+    assert followup_done.status_code == 201, followup_done.text
+    cumulative_impact = client.get(
+        f"/api/v1/impact-metrics/{dataset['id']}",
+        params={"repair_operation_id": followup["id"]},
+    )
+    assert cumulative_impact.status_code == 200, cumulative_impact.text
+    assert cumulative_impact.json()["analysis"]["rows"]["unique_affected_entities"]["value"] == 1
+    followup_artifact = client.get(
+        f"/api/v1/operations/{followup['id']}/remediation-artifacts/dataset"
+    )
+    assert followup_artifact.status_code == 200
+    followup_frame = pd.read_csv(io.BytesIO(followup_artifact.content), dtype=str)
+    assert followup_frame["patient_id"].tolist() == ["p2"]
+    assert client.get(
+        f"/api/v1/operations/{result['id']}/remediation-artifacts/quarantine"
+    ).content == quarantine_bytes
+    assert source_path.read_bytes() == original_bytes
 
 
 def test_selected_duplicate_and_contamination_verification_share_stable_row_identity(client):

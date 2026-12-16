@@ -8,7 +8,9 @@ import {
   DetectorSection,
   getActionOptions,
   hydrateActionConfigurations,
+  repairSourceModeLabel,
   REMEDIATION_DETECTORS,
+  withRepairSourceOperation,
 } from './RemediationCenterPage';
 
 const finding: PersistedFinding = {
@@ -25,6 +27,19 @@ const finding: PersistedFinding = {
   },
   createdAt: '2026-11-03T10:00:00Z',
 };
+
+test('repair source navigation preserves the selected branch and distinguishes independent repair', () => {
+  const initial = new URLSearchParams('tab=repair&source_operation_id=parent-1');
+  const continued = withRepairSourceOperation(initial, 'child-2');
+  assert.equal(continued.get('tab'), 'repair');
+  assert.equal(continued.get('source_operation_id'), 'child-2');
+  assert.equal(repairSourceModeLabel(continued.get('source_operation_id') ?? ''), 'Cumulative repair');
+
+  const independent = withRepairSourceOperation(continued, '');
+  assert.equal(independent.get('tab'), 'repair');
+  assert.equal(independent.has('source_operation_id'), false);
+  assert.equal(repairSourceModeLabel(''), 'Independent repair');
+});
 
 test('Remediation Center action menu only exposes strategies supported for each detector', () => {
   assert.deepEqual(

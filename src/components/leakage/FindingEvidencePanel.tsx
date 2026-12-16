@@ -3,6 +3,7 @@ import { PersistedFinding } from '../../types';
 import { getFindingTypeLabel } from '../../services/api';
 import { SeverityBadge } from '../common/SeverityBadge';
 import { StatusBadge } from '../common/StatusBadge';
+import { formatDateTime } from '../common/ListPagination';
 
 export const FindingEvidencePanel: React.FC<{ finding: PersistedFinding }> = ({
   finding,
@@ -35,7 +36,7 @@ export const FindingEvidencePanel: React.FC<{ finding: PersistedFinding }> = ({
         <dd><StatusBadge status={finding.status} size="sm" /></dd>
         <dt className="text-slate-500">Created</dt>
         <dd className="text-slate-800 break-all">
-          {finding.createdAt ?? 'Not provided by backend'}
+          {formatDateTime(finding.createdAt)}
         </dd>
       </dl>
 
@@ -48,10 +49,8 @@ export const FindingEvidencePanel: React.FC<{ finding: PersistedFinding }> = ({
         </p>
       </section>
 
-      <section>
-        <h4 className="text-[11px] font-semibold text-slate-700 uppercase tracking-wider font-mono">
-          Detector evidence
-        </h4>
+      <details>
+        <summary className="cursor-pointer font-semibold">Detector evidence</summary>
         {evidenceText === null ? (
           <p className="text-slate-500 mt-1 text-[11px]">
             No evidence object was returned by the backend.
@@ -64,7 +63,7 @@ export const FindingEvidencePanel: React.FC<{ finding: PersistedFinding }> = ({
             {evidenceText}
           </pre>
         )}
-      </section>
+      </details>
 
       <p className="text-[10px] text-slate-500">
         Detector evidence describes an observed association; it does not by itself establish causal leakage.

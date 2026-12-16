@@ -1,7 +1,13 @@
+import { CountBars, CountStack, detectorRows, findingStatusRows } from '../common/IntelligenceCharts';
 import React, { useEffect, useState } from 'react';
 import { DatasetFindingPage } from '../../types';
 import { getFindingsPage } from '../../services/api';
-import { GroupedFindings } from './GroupedFindings';
+import { Link } from 'react-router-dom';
+import { getFindingTypeLabel } from '../../services/api';
+import { FindingEvidencePanel } from './FindingEvidencePanel';
+import { formatDateTime } from '../common/ListPagination';
+import { SeverityBadge } from '../common/SeverityBadge';
+import { StatusBadge } from '../common/StatusBadge';
 import { TableSkeleton } from '../common/LoadingSkeleton';
 
 const detectorOptions = [
@@ -12,29 +18,17 @@ const detectorOptions = [
   ['train_test_contamination', 'Train/test contamination detection'],
 ];
 
-function SummaryCard({
-  label,
-  value,
-}: {
-  label: string;
-  value: number | undefined;
-}) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white p-3">
-      <span className="block text-[10px] text-slate-500">{label}</span>
-      <span className="mt-1 block font-mono text-lg font-semibold tabular-nums text-slate-900">
-        {typeof value === 'number' ? value.toLocaleString() : '—'}
-      </span>
-    </div>
-  );
-}
+export const PersistedFindingsBrowser: React.FC<{ datasetId: string; initialType?: string; initialStatus?: string }> = ({ datasetId, initialType, initialStatus }) => {
+  return <FindingsWorkspace key={JSON.stringify([datasetId, initialType, initialStatus])} datasetId={datasetId} initialType={initialType} initialStatus={initialStatus} />;
+};
 
-export const PersistedFindingsBrowser: React.FC<{ datasetId: string }> = ({ datasetId }) => {
+const FindingsWorkspace: React.FC<{ datasetId: string; initialType?: string; initialStatus?: string }> = ({ datasetId, initialType, initialStatus }) => {
   const [page, setPage] = useState<DatasetFindingPage | null>(null);
+  const [selection, setSelection] = useState('');
   const [search, setSearch] = useState('');
-  const [findingType, setFindingType] = useState('');
+  const [findingType, setFindingType] = useState(initialType ?? '');
   const [severity, setSeverity] = useState('');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(initialStatus ?? '');
   const [limit, setLimit] = useState(25);
   const [skip, setSkip] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -74,9 +68,11 @@ export const PersistedFindingsBrowser: React.FC<{ datasetId: string }> = ({ data
     update();
   };
   const summary = page?.datasetSummary;
+  const statusRows = summary && findingStatusRows(summary);
   const matching = page?.matchingSummary;
   const pageStart = page && page.total > 0 ? page.skip + 1 : 0;
   const pageEnd = page ? Math.min(page.skip + page.items.length, page.total) : 0;
+  const selected = page?.items.find((item) => item.id === selection) ?? page?.items[0];
 
   return (
     <div className="space-y-4">
@@ -86,13 +82,10 @@ export const PersistedFindingsBrowser: React.FC<{ datasetId: string }> = ({ data
             <h3 className="text-xs font-semibold text-slate-800">Dataset-wide totals</h3>
             <p className="text-[10px] text-slate-500">All persisted findings for this dataset, independent of filters.</p>
           </div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-            <SummaryCard label="Total" value={summary.total} />
-            <SummaryCard label="Open" value={summary.open} />
-            <SummaryCard label="Resolved" value={summary.resolved} />
-            <SummaryCard label="Low" value={summary.low} />
-            <SummaryCard label="Medium" value={summary.medium} />
-            <SummaryCard label="High" value={summary.high} />
+          <div className="intelligence-grid">
+            {summary.total > 0 && <CountBars title="Detector categories" rows={detectorRows(summary.detectorCounts)} selected={findingType} onSelect={key => updateFilter(() => setFindingType(findingType === key ? '' : key))} />}
+            {summary.total > 0 && <div className="space-y-4">{statusRows && <CountStack title="Finding status" rows={statusRows} semanticStatus />}
+            <CountStack title="Severity" rows={[{label:'Low',count:summary.low},{label:'Medium',count:summary.medium},{label:'High',count:summary.high},{label:'Other severity',count:summary.otherSeverity}]} /></div>}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
             <span>Filtered matches: <strong className="text-slate-800">{matching.total.toLocaleString()}</strong></span>
@@ -188,11 +181,23 @@ export const PersistedFindingsBrowser: React.FC<{ datasetId: string }> = ({ data
                 : 'No persisted findings match the selected search and filters.'}
             </p>
           ) : (
-            <GroupedFindings
-              findings={page.items}
-              counts={page.matchingSummary}
-              sourceLabel="Persisted findings returned by the backend. Detector counts are filtered-result totals; expanded records are from this page."
-            />
+            <div className="data-investigation">
+              <section className="workspace-surface min-w-0" aria-label="Findings on this page">
+                <ul className="divide-y divide-slate-200">
+                  {page.items.map((item) => <li key={item.id}>
+                    <button type="button" className="data-finding-row" aria-pressed={item.id === selected?.id} onClick={() => setSelection(item.id)}>
+                      <span className="flex flex-wrap items-center justify-between gap-2"><strong>{getFindingTypeLabel(item.findingType)}</strong><SeverityBadge severity={item.severity} size="sm" /></span>
+                      <span className="line-clamp-2 text-slate-700">{item.description}</span>
+                      <span className="flex flex-wrap items-center justify-between gap-2"><StatusBadge status={item.status} size="sm" /><time className="text-slate-600">{formatDateTime(item.createdAt)}</time></span>
+                    </button>
+                  </li>)}
+                </ul>
+              </section>
+              {selected && <aside className="workspace-surface data-finding-detail" aria-label="Selected finding">
+                <FindingEvidencePanel key={selected.id} finding={selected} />
+                {selected.status === 'open' && <Link className="button-secondary mt-4" to={`/repair/${datasetId}`}>Open dataset repair</Link>}
+              </aside>}
+            </div>
           )}
           <nav aria-label="Findings pagination" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2">
             <p className="text-xs text-slate-600">

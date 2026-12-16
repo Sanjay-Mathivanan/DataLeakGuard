@@ -26,6 +26,7 @@ import {
   getFindings,
   getFindingsPage,
   getDistributionShift,
+  createDistributionComparison,
   getPartitionDistributionAnalysis,
   getReports,
   getReportById,
@@ -41,6 +42,11 @@ import {
   repairFinding,
   summarizeFindings,
   uploadDataset,
+  compareModelEvaluations,
+  getImpactAnalysis,
+  normalizeImpactAnalysisPayload,
+  verifyImpactAnalysis,
+  mapModelEvaluationComparison,
 } from './api';
 import { PersistedFinding } from '../types';
 
@@ -364,7 +370,9 @@ test('analysis request with no optional columns runs exact duplicates and maps p
   await withMockFetch(async (input, init) => {
     assert.match(String(input), /\/datasets\/dataset-4\/analyze\/leakage$/);
     assert.equal(init?.method, 'POST');
-    assert.equal(init?.body, undefined);
+    const body = JSON.parse(init?.body as string);
+    // No optional columns provided, body should be empty object
+    assert.deepEqual(body, {});
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 3,
@@ -397,14 +405,14 @@ test('analysis request with no optional columns runs exact duplicates and maps p
 
 test('generated split analysis sends its operation reference and preserves backend strategy metadata', async () => {
   await withMockFetch(async (input, init) => {
-    const url = new URL(String(input), 'http://localhost');
     assert.equal(init?.method, 'POST');
-    assert.equal(url.searchParams.get('split_strategy'), 'generated');
-    assert.equal(url.searchParams.get('split_operation_id'), 'split-operation-8');
-    assert.equal(url.searchParams.get('split_column'), null);
-    assert.equal(url.searchParams.get('entity_column'), 'subject key');
-    assert.equal(url.searchParams.get('time_column'), 'observed_at');
-    assert.equal(url.searchParams.get('temporal_objective'), 'future_prediction');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.split_strategy, 'generated');
+    assert.equal(body.split_operation_id, 'split-operation-8');
+    assert.equal(body.split_column, undefined);
+    assert.equal(body.entity_column, 'subject key');
+    assert.equal(body.time_column, 'observed_at');
+    assert.equal(body.temporal_objective, 'future_prediction');
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 4,
@@ -437,14 +445,236 @@ test('generated split analysis sends its operation reference and preserves backe
   });
 });
 
+const backendEvaluationComparison = {
+  id: 'comparison-1',
+  baseline_evaluation_id: 'baseline-1',
+  corrected_evaluation_id: 'repaired-1',
+  dataset_id: 'dataset-4',
+  conclusion: 'inconclusive',
+  created_at: '2026-12-07T00:00:00Z',
+  comparison_json: {
+    compatibility: {
+      status: 'DESCRIPTIVE_ONLY',
+      reasons: ['Evaluated populations differ'],
+      causal_claim_supported: false,
+    },
+    metric_deltas: { accuracy: null },
+    baseline_metrics: { accuracy: 0.96, evaluated_samples: 25 },
+    corrected_metrics: { accuracy: 0.95, evaluated_samples: 20 },
+    task_type: 'classification',
+  },
+};
+
+test('comparison API maps backend comparison_json and preserves descriptive-only population evidence', async () => {
+  await withMockFetch(async (input, init) => {
+    assert.equal(String(input), '/api/v1/model-evaluations/compare');
+    assert.equal(init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      baseline_evaluation_id: 'baseline-1',
+      corrected_evaluation_id: 'repaired-1',
+      comparison_mode: 'strict_identical_population',
+    });
+    return new Response(JSON.stringify(backendEvaluationComparison), { status: 201 });
+  }, async () => {
+    const result = await compareModelEvaluations('baseline-1', 'repaired-1');
+    assert.equal(result.comparison?.compatibility?.status, 'DESCRIPTIVE_ONLY');
+    assert.deepEqual(result.comparison?.compatibility?.reasons, ['Evaluated populations differ']);
+    assert.equal(result.comparison?.metricDeltas?.accuracy, null);
+    assert.equal(result.comparison?.baselineMetrics?.evaluatedSamples, 25);
+    assert.equal(result.comparison?.correctedMetrics?.evaluatedSamples, 20);
+  });
+});
+
+test('impact normalization preserves legacy values and versioned evidence without inventing zeroes', () => {
+  const legacy = normalizeImpactAnalysisPayload({
+    dataset_id: 'dataset-a',
+    metrics: { findings_total: 0, operations_completed: 2, unknown_value: 'invalid' },
+  });
+  assert.equal(legacy.recordedMetrics?.findings_total, 0);
+  assert.equal(legacy.recordedMetrics?.operations_completed, 2);
+  assert.equal(legacy.analysis, undefined);
+
+  const versioned = normalizeImpactAnalysisPayload({
+    dataset_id: 'dataset-b',
+    metrics: { findings_total: 3 },
+    analysis: {
+      schema_version: '1.0',
+      partition_impact: { before: { partition_counts: { 'train fold_a': 2 } } },
+      rows: { removed_count: { value: null, status: 'unavailable', reason: 'No identity map' } },
+    },
+  });
+  assert.deepEqual(
+    ((versioned.analysis?.partition_impact as Record<string, unknown>).before as Record<string, unknown>).partition_counts,
+    { 'train fold_a': 2 },
+  );
+  assert.equal(
+    ((versioned.analysis?.rows as Record<string, unknown>).removed_count as Record<string, unknown>).value,
+    null,
+  );
+  assert.throws(() => normalizeImpactAnalysisPayload({ dataset_id: 'bad', metrics: null }), /Invalid impact analysis response/);
+});
+
+test('impact analysis sends explicit selected repair scope and verification request', async () => {
+  await withMockFetch(async (input, init) => {
+    assert.equal(String(input), '/api/v1/impact-metrics/dataset-a?repair_operation_id=repair%2Fa');
+    assert.equal(init?.method, undefined);
+    return new Response(JSON.stringify({
+      dataset_id: 'dataset-a',
+      metrics: { findings_total: 0 },
+      analysis: { schema_version: '1.0' },
+    }), { status: 200 });
+  }, async () => {
+    const result = await getImpactAnalysis('dataset-a', 'repair/a');
+    assert.equal(result.analysis?.schema_version, '1.0');
+  });
+
+  await withMockFetch(async (input, init) => {
+    assert.equal(String(input), '/api/v1/impact-metrics/dataset-a/verify');
+    assert.equal(init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(init?.body)), { repair_operation_id: 'repair-a' });
+    return new Response(JSON.stringify({ dataset_id: 'dataset-a', analysis: { execution_status: 'completed' } }), { status: 200 });
+  }, async () => {
+    assert.equal((await verifyImpactAnalysis('dataset-a', 'repair-a')).execution_status, 'completed');
+  });
+});
+
+test('comparison API sends the selected supported comparison purpose', async () => {
+  await withMockFetch(async (_input, init) => {
+    assert.equal(JSON.parse(String(init?.body)).comparison_mode, 'verified_matched_record');
+    return new Response(JSON.stringify({
+      ...backendEvaluationComparison,
+      comparison_json: {
+        ...backendEvaluationComparison.comparison_json,
+        comparison_mode: 'verified_matched_record',
+        compatibility: {
+          status: 'COMPARABLE',
+          reasons: [],
+          warnings: ['Matched metrics describe the shared subset only.'],
+          population_relationship: 'partially_overlapping',
+          causal_claim_supported: false,
+        },
+        matched_record_comparison: {
+          status: 'verified',
+          matched_record_count: 8,
+          baseline_only_record_count: 2,
+          corrected_only_record_count: 1,
+          baseline_population_coverage: 0.8,
+          corrected_population_coverage: 0.89,
+        },
+      },
+    }), { status: 201 });
+  }, async () => {
+    const result = await compareModelEvaluations('baseline-1', 'repaired-1', 'verified_matched_record');
+    assert.equal(result.comparison?.comparisonMode, 'verified_matched_record');
+    assert.equal(result.comparison?.matchedRecordComparison?.matchedRecordCount, 8);
+    assert.equal(result.comparison?.matchedRecordComparison?.baselinePopulationCoverage, 0.8);
+    assert.deepEqual(result.comparison?.compatibility?.warnings, ['Matched metrics describe the shared subset only.']);
+    assert.equal(result.comparison?.compatibility?.populationRelationship, 'partially_overlapping');
+  });
+});
+
+test('comparison mapper leaves missing compatibility unavailable and rejects malformed compatibility evidence', () => {
+  const withoutCompatibility = structuredClone(backendEvaluationComparison);
+  delete (withoutCompatibility.comparison_json as Record<string, unknown>).compatibility;
+  assert.equal(mapModelEvaluationComparison(withoutCompatibility).comparison?.compatibility, undefined);
+  assert.throws(() => mapModelEvaluationComparison({
+    ...backendEvaluationComparison,
+    comparison_json: { compatibility: { status: 'MAYBE', reasons: [] } },
+  }), /compatibility evidence is malformed/);
+  const matchedUnavailable = structuredClone(backendEvaluationComparison);
+  (matchedUnavailable.comparison_json as Record<string, unknown>).compatibility = {
+    status: 'MATCHED_COMPARISON_UNAVAILABLE',
+    reasons: ['Prediction-level identity evidence is unavailable.'],
+  };
+  assert.equal(
+    mapModelEvaluationComparison(matchedUnavailable).comparison?.compatibility?.status,
+    'MATCHED_COMPARISON_UNAVAILABLE',
+  );
+});
+
+test('comparison mapper accepts every implemented purpose and nullable optional compatibility evidence', () => {
+  const modes = [
+    'strict_identical_population',
+    'verified_matched_record',
+    'remediation_impact',
+    'retraining_impact',
+    'model_versus_model',
+    'partition_impact',
+    'descriptive',
+  ];
+  for (const comparisonMode of modes) {
+    const fixture = {
+      ...backendEvaluationComparison,
+      comparison_json: {
+        ...backendEvaluationComparison.comparison_json,
+        comparison_mode: comparisonMode,
+        compatibility: {
+          status: comparisonMode === 'descriptive' ? 'DESCRIPTIVE_ONLY' : 'COMPARABLE',
+          // Some legacy comparable responses omitted `reasons`; null optional arrays
+          // and null causalClaimSupported also occur in older persisted payloads.
+          reasons: null,
+          warnings: null,
+          verified_conditions: null,
+          failed_conditions: null,
+          causal_claim_supported: null,
+        },
+      },
+    };
+    const mapped = mapModelEvaluationComparison(fixture);
+    assert.equal(mapped.comparison?.comparisonMode, comparisonMode);
+    assert.deepEqual(mapped.comparison?.compatibility?.reasons, []);
+    assert.equal(mapped.comparison?.compatibility?.status,
+      comparisonMode === 'descriptive' ? 'DESCRIPTIVE_ONLY' : 'COMPARABLE');
+  }
+});
+
+test('generated analysis rejects a backend response that did not resolve the selected split operation', async () => {
+  await withMockFetch(async (_input, init) => {
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.split_strategy, 'generated');
+    assert.equal(body.split_operation_id, 'split-operation-expected');
+    return new Response(JSON.stringify({
+      findings: [],
+      split_strategy: 'none',
+      split_configuration: { strategy: 'none' },
+    }), { status: 200 });
+  }, async () => {
+    await assert.rejects(
+      runDatasetAnalysis('dataset-4', {
+        splitStrategy: 'generated',
+        splitOperationId: 'split-operation-expected',
+      }),
+      /split strategy mismatch: requested generated, backend resolved none/
+    );
+  });
+});
+
+test('generated analysis rejects a mismatched operation ID even when strategy matches', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    findings: [],
+    split_strategy: 'generated',
+    split_configuration: {
+      split_operation_id: 'a-different-operation',
+    },
+  }), { status: 200 }), async () => {
+    await assert.rejects(
+      runDatasetAnalysis('dataset-4', {
+        splitStrategy: 'generated',
+        splitOperationId: 'selected-operation',
+      }),
+      /backend did not confirm the selected generated split/
+    );
+  });
+});
+
 test('analysis request preserves a manually selected target and no-split mode', async () => {
   await withMockFetch(async (input, init) => {
-    const url = new URL(String(input), 'http://localhost');
     assert.equal(init?.method, 'POST');
-    assert.equal(url.searchParams.get('target_column'), 'readmitted_30d');
-    assert.equal(url.searchParams.get('split_strategy'), 'none');
-    assert.equal(url.searchParams.get('entity_column'), null);
-    assert.equal(url.searchParams.get('time_column'), null);
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.target_column, 'readmitted_30d');
+    assert.equal(body.split_strategy, 'none');
+    assert.equal(body.entity_column, undefined);
+    assert.equal(body.time_column, undefined);
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 8,
@@ -526,15 +756,56 @@ test('split generation API submits explicit ratio and seed and maps persisted re
   });
 });
 
+test('split generation API forwards configured group keys without guessing columns', async () => {
+  await withMockFetch(async (_input, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      test_ratio: 0.3,
+      random_seed: 22,
+      group_columns: ['organization reference', 'cohort sequence'],
+    });
+    return new Response(JSON.stringify({
+      id: 'group-split-operation',
+      dataset_id: 'dataset-4',
+      operation_type: 'split_generation',
+      status: 'completed',
+      split_column: '__dataleakguard_split__',
+      test_ratio: 0.3,
+      random_seed: 22,
+      algorithm: 'sha256_seeded_group_order_v1',
+      row_count: 10,
+      split_row_counts: { train: 7, test: 3 },
+      group_aware: true,
+      group_columns: ['organization reference', 'cohort sequence'],
+      group_count: 4,
+      test_group_count: 1,
+      actual_test_row_ratio: 0.3,
+      input_file_sha256: 'input-hash',
+      output_file_sha256: 'output-hash',
+      output_filename: 'group-split.csv',
+    }), { status: 201 });
+  }, async () => {
+    const operation = await generateDatasetSplit('dataset-4', {
+      testRatio: 0.3,
+      randomSeed: 22,
+      groupColumns: ['organization reference', 'cohort sequence'],
+    });
+    assert.equal(operation.groupAware, true);
+    assert.deepEqual(operation.groupColumns, [
+      'organization reference',
+      'cohort sequence',
+    ]);
+  });
+});
+
 test('analysis query maps valid entity, target, temporal, and split selections to backend names', async () => {
   await withMockFetch(async (input, init) => {
-    const url = new URL(String(input), 'http://localhost');
     assert.equal(init?.method, 'POST');
-    assert.equal(url.searchParams.get('entity_column'), 'subject id');
-    assert.equal(url.searchParams.get('split_column'), 'data split');
-    assert.equal(url.searchParams.get('target_column'), 'outcome');
-    assert.equal(url.searchParams.get('time_column'), 'event date');
-    assert.equal(url.searchParams.get('temporal_objective'), 'future_prediction');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.entity_column, 'subject id');
+    assert.equal(body.split_column, 'data split');
+    assert.equal(body.target_column, 'outcome');
+    assert.equal(body.time_column, 'event date');
+    assert.equal(body.temporal_objective, 'future_prediction');
     return new Response(JSON.stringify({
       findings: [
         { ...backendFinding, finding_type: 'entity_overlap' },
@@ -557,10 +828,11 @@ test('analysis query maps valid entity, target, temporal, and split selections t
 });
 
 test('analysis request forwards confirmed generic contamination keys without fallback', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('configuration_confirmed'), 'true');
-    assert.deepEqual(url.searchParams.getAll('contamination_key_columns'), [
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.configuration_confirmed, true);
+    assert.deepEqual(body.contamination_key_columns, [
       'observation reference',
       'visit sequence',
     ]);
@@ -573,6 +845,7 @@ test('analysis request forwards confirmed generic contamination keys without fal
       split_strategy: 'existing',
       analysis_configuration: {
         configuration_confirmed: true,
+        split_column: 'partition label',
         contamination_key_columns: ['observation reference', 'visit sequence'],
       },
     }), { status: 200 });
@@ -590,12 +863,39 @@ test('analysis request forwards confirmed generic contamination keys without fal
   });
 });
 
+test('analysis request forwards explicit exact-duplicate comparison exclusions', async () => {
+  await withMockFetch(async (_input, init) => {
+    const body = JSON.parse(init?.body as string);
+    assert.deepEqual(body.duplicate_exclusion_columns, [
+      'sample token',
+      'source sequence',
+    ]);
+    return new Response(JSON.stringify({
+      findings: [],
+      split_strategy: 'none',
+      analysis_configuration: {
+        duplicate_exclusion_columns: ['sample token', 'source sequence'],
+      },
+    }), { status: 200 });
+  }, async () => {
+    const result = await runDatasetAnalysis('dataset-4', {
+      duplicateExclusionColumns: ['sample token', 'source sequence'],
+      splitStrategy: 'none',
+    });
+    assert.deepEqual(
+      result.analysisConfiguration?.duplicate_exclusion_columns,
+      ['sample token', 'source sequence'],
+    );
+  });
+});
+
 test('explicit no-split analysis preserves configured entity and timestamp selections', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('split_strategy'), 'none');
-    assert.equal(url.searchParams.get('entity_column'), 'cohort reference');
-    assert.equal(url.searchParams.get('time_column'), 'observation time');
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.split_strategy, 'none');
+    assert.equal(body.entity_column, 'cohort reference');
+    assert.equal(body.time_column, 'observation time');
     return new Response(JSON.stringify({
       dataset_id: 'dataset-4',
       rows_examined: 2,
@@ -629,9 +929,10 @@ test('explicit no-split analysis preserves configured entity and timestamp selec
 });
 
 test('randomized temporal holdout skips chronology instead of reporting it as passed', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('temporal_objective'), 'randomized_holdout');
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    assert.equal(body.temporal_objective, 'randomized_holdout');
     return new Response(JSON.stringify({
       findings: [],
       split_strategy: 'existing',
@@ -655,13 +956,54 @@ test('randomized temporal holdout skips chronology instead of reporting it as pa
   });
 });
 
+test('analysis stages honor backend review, skip, and configuration statuses', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    findings: [{
+      ...backendFinding,
+      finding_type: 'entity_overlap',
+    }],
+    split_strategy: 'existing',
+    skipped_detectors: ['temporal_leakage'],
+    detector_applicability: {
+      entity_overlap: {
+        status: 'review_required',
+        reason: 'Rows with incomplete group keys were excluded.',
+      },
+      target_leakage: {
+        status: 'requires_configuration',
+        reason: 'Select a target column.',
+      },
+      temporal_leakage: {
+        status: 'skipped',
+        reason: 'No timestamp was selected.',
+      },
+      train_test_contamination: {
+        status: 'evaluated',
+      },
+    },
+  }), { status: 200 }), async () => {
+    const result = await runDatasetAnalysis('dataset-4', {
+      entityColumn: 'cohort key',
+      splitColumn: 'partition marker',
+      splitStrategy: 'existing',
+    });
+    assert.equal(result.stages[2].status, 'review_required');
+    assert.match(result.stages[2].description, /incomplete group keys/);
+    assert.equal(result.stages[3].status, 'needs_configuration');
+    assert.equal(result.stages[4].status, 'skipped');
+    assert.equal(result.stages[5].status, 'completed');
+  });
+});
+
 test('no-split analysis omits split-dependent parameters and marks those checks skipped', async () => {
-  await withMockFetch(async (input) => {
-    const url = new URL(String(input), 'http://localhost');
-    assert.equal(url.searchParams.get('entity_column'), null);
-    assert.equal(url.searchParams.get('time_column'), null);
-    assert.equal(url.searchParams.get('target_column'), 'label');
-    assert.equal(url.searchParams.get('split_column'), null);
+  await withMockFetch(async (input, init) => {
+    assert.equal(init?.method, 'POST');
+    const body = JSON.parse(init?.body as string);
+    // With split_strategy: 'none' (default when not provided), split-dependent params should be omitted
+    assert.equal(body.entity_column, undefined);
+    assert.equal(body.time_column, undefined);
+    assert.equal(body.target_column, 'label');
+    assert.equal(body.split_column, undefined);
     return new Response(JSON.stringify({
       findings: [],
       split_strategy: 'none',
@@ -687,6 +1029,33 @@ test('backend validation errors are surfaced and never returned as completed ana
     await assert.rejects(
       runDatasetAnalysis('dataset-4', { targetColumn: 'missing_target' }),
       /Leakage analysis failed \(400\): Target column 'missing_target' not found/
+    );
+  });
+});
+
+test('analysis rejects a backend response that does not confirm the selected target', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    findings: [],
+    split_strategy: 'none',
+    analysis_configuration: {
+      configuration_confirmed: true,
+      target_column: 'different_target',
+      entity_columns: [],
+      duplicate_exclusion_columns: [],
+      contamination_key_columns: [],
+      split_column: null,
+      time_column: null,
+      temporal_objective: null,
+    },
+    detector_applicability: {},
+  }), { status: 200 }), async () => {
+    await assert.rejects(
+      runDatasetAnalysis('dataset-4', {
+        targetColumn: 'selected_target',
+        splitStrategy: 'none',
+        configurationConfirmed: true,
+      }),
+      /configuration mismatch.*target_column/i
     );
   });
 });
@@ -1278,8 +1647,8 @@ test('persisted report mapping preserves backend metrics and does not invent ass
       low: null,
     });
     assert.deepEqual(report.persistedContent?.impact[0], persistedReport.content.impact[0]);
-    assert.match(report.sections.evidence, /not full finding evidence/);
-    assert.match(report.sections.performanceImpact, /No model performance evaluation/);
+    assert.match(report.sections.evidence, /private record-level evidence are withheld/);
+    assert.match(report.sections.performanceImpact, /No persisted model evaluation metrics/);
   });
 });
 
@@ -1305,6 +1674,45 @@ test('report creation maps the persisted response without inventing a fallback r
     assert.equal(report.id, 'report-22');
     assert.equal(report.disposition, 'NOT ASSESSED');
     assert.equal(report.persistedContent?.impact[0].findings_total, 0);
+  });
+});
+
+test('assurance report request preserves selected repair and evaluation comparison scope', async () => {
+  await withMockFetch(async (input, init) => {
+    assert.equal(String(input), '/api/v1/reports');
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      dataset_id: 'dataset-sensor',
+      title: 'DataLeakGuard persisted report',
+      repair_operation_id: 'repair-branch-2',
+      baseline_evaluation_id: 'eval-before',
+      corrected_evaluation_id: 'eval-after',
+      comparison_mode: 'verified_matched_record',
+    });
+    return new Response(JSON.stringify({
+      id: 'report-scoped',
+      title: 'Scoped evidence',
+      dataset_id: 'dataset-sensor',
+      content: {
+        schema_version: '2.0',
+        scope: { dataset_id: 'dataset-sensor', repair_operation_id: 'repair-branch-2' },
+        selected_evaluations: [{
+          evaluation_id: 'eval-before',
+          model_artifact_id: 'artifact-1',
+          model_display_name: 'Model artifact',
+        }],
+        dataset_reports: [{ phase7_evidence: { schema_version: '1.0' } }],
+      },
+    }), { status: 201 });
+  }, async () => {
+    const report = await generateAssuranceReport('dataset-sensor', '', {
+      repairOperationId: 'repair-branch-2',
+      baselineEvaluationId: 'eval-before',
+      correctedEvaluationId: 'eval-after',
+      comparisonMode: 'verified_matched_record',
+    });
+    assert.equal(report.persistedContent?.snapshot?.schema_version, '2.0');
+    assert.equal(report.modelId, 'artifact-1');
+    assert.equal(report.modelName, 'Model artifact');
   });
 });
 
@@ -1485,7 +1893,7 @@ test('report detail and download use the owner-scoped persisted report endpoints
 
 test('distribution comparison exposes persisted metrics and leaves unsupported metrics unavailable', async () => {
   await withMockFetch(async (input) => {
-    assert.equal(String(input), '/api/v1/distribution-comparisons');
+    assert.equal(String(input), '/api/v1/distribution-comparisons?skip=0&limit=1');
     return new Response(JSON.stringify([{
       id: 'comparison-1',
       reference_dataset_id: 'dataset-reference',
@@ -1493,20 +1901,71 @@ test('distribution comparison exposes persisted metrics and leaves unsupported m
       metrics: {
         age: { kind: 'numeric', psi: 0.24, missing_delta: 0 },
         region: { kind: 'categorical', distribution_delta: 0.16, missing_delta: 0.01 },
+        stable: { kind: 'numeric', psi: 0, missing_delta: 0 },
+        absent_column: {
+          kind: 'unavailable',
+          status: 'not_comparable',
+          reason: 'Feature is absent from the comparison dataset.',
+          psi: null,
+          distribution_delta: null,
+          missing_delta: null,
+        },
+      },
+      provenance: {
+        status: 'verified_when_measured',
+        reference_population_size: 20,
+        comparison_population_size: 25,
       },
     }]), { status: 200 });
   }, async () => {
     const result = await getDistributionShift();
-    assert.equal(result.psiScore, 0.24);
+    assert.equal(result.psiScore, 0.12);
     assert.equal(result.wassersteinDistance, null);
     assert.equal(result.oodRate, null);
-    assert.equal(result.overallShiftDetected, true);
+    assert.equal(result.overallShiftDetected, null);
+    assert.equal(result.shiftLevel, 'Metrics recorded');
+    assert.ok(result.featureShifts.filter((feature) => feature.metricKind !== 'Unavailable')
+      .every((feature) => feature.status === 'Recorded' && feature.threshold === null));
+    assert.equal(result.featureShifts.find((feature) => feature.featureName === 'stable')?.driftScore, 0);
+    assert.equal(result.featureShifts.find((feature) => feature.featureName === 'absent_column')?.driftScore, null);
+    assert.equal(result.provenance?.reference_population_size, 20);
     assert.deepEqual(result.featureShifts.map(({ featureName, metricKind, driftScore }) => ({
       featureName, metricKind, driftScore,
     })), [
       { featureName: 'age', metricKind: 'PSI', driftScore: 0.24 },
       { featureName: 'region', metricKind: 'Distribution delta', driftScore: 0.16 },
+      { featureName: 'stable', metricKind: 'PSI', driftScore: 0 },
+      { featureName: 'absent_column', metricKind: 'Unavailable', driftScore: null },
     ]);
+  });
+});
+
+test('distribution comparison creation maps the recorded comparison and provenance', async () => {
+  await withMockFetch(async (input, init) => {
+    assert.equal(String(input), '/api/v1/distribution-comparisons');
+    assert.equal(init?.method, 'POST');
+    assert.equal(init?.body, JSON.stringify({
+      reference_dataset_id: 'reference-id',
+      comparison_dataset_id: 'comparison-id',
+    }));
+    return new Response(JSON.stringify({
+      id: 'comparison-created',
+      reference_dataset_id: 'reference-id',
+      comparison_dataset_id: 'comparison-id',
+      created_at: '2026-12-10T00:00:00Z',
+      metrics: {
+        score: { kind: 'numeric', status: 'measured', psi: 0, missing_delta: 0 },
+      },
+      provenance: {
+        status: 'verified_when_measured',
+        reference_source_sha256: 'a'.repeat(64),
+      },
+    }), { status: 201 });
+  }, async () => {
+    const result = await createDistributionComparison('reference-id', 'comparison-id');
+    assert.equal(result.id, 'comparison-created');
+    assert.equal(result.metrics.score.psi, 0);
+    assert.equal(result.provenance?.status, 'verified_when_measured');
   });
 });
 

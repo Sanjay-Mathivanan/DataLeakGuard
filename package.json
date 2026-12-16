@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
-    "test": "node --import tsx --test src/services/identityApi.test.ts src/services/datasetNavigation.test.ts src/services/api.test.ts src/pages/RepairPage.test.tsx src/pages/RemediationCenterPage.test.tsx src/pages/AnalysisSetupPage.test.tsx src/pages/PartitionDistributionPage.test.ts src/pages/DatasetsPage.test.ts src/pages/DatasetDetailPage.test.ts src/components/leakage/FindingEvidencePanel.test.tsx src/components/leakage/GroupedFindings.test.tsx src/components/history/DatasetHistoryTimeline.test.tsx src/components/dataset/featureProfiles.test.ts src/components/analysis/ColumnRecommendationsPanel.test.tsx src/components/analysis/SplitStrategyPanel.test.tsx src/components/analysis/targetFeatureWarnings.test.ts src/components/remediation/TrainOnlyImputationPanel.test.tsx",
+    "test": "node --import tsx --test src/components/common/IntelligenceCharts.test.tsx src/components/common/WorkspaceViews.test.tsx src/components/model/TensorVectorEditor.test.tsx src/components/model/ModelBehaviorPanel.test.tsx src/services/identityApi.test.ts src/services/datasetNavigation.test.ts src/services/api.test.ts src/services/provenanceApi.test.ts src/pages/InferenceProvenancePage.test.tsx src/pages/RepairPage.test.tsx src/pages/RemediationCenterPage.test.tsx src/pages/AnalysisSetupPage.test.tsx src/pages/DistributionShiftPage.test.tsx src/pages/PartitionDistributionPage.test.ts src/pages/DatasetsPage.test.ts src/pages/DatasetDetailPage.test.ts src/components/leakage/FindingEvidencePanel.test.tsx src/components/leakage/GroupedFindings.test.tsx src/components/history/DatasetHistoryTimeline.test.tsx src/components/dataset/featureProfiles.test.ts src/components/analysis/ColumnRecommendationsPanel.test.tsx src/components/analysis/SplitStrategyPanel.test.tsx src/components/analysis/targetFeatureWarnings.test.ts src/components/remediation/TrainOnlyImputationPanel.test.tsx",
+    "test:e2e": "playwright test",
+    "test:e2e:headed": "playwright test --headed",
+    "test:e2e:ui": "playwright test --ui",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
@@ -26,12 +29,14 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.64.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.2",
+    "playwright": "^1.65.1",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

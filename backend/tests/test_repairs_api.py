@@ -60,6 +60,10 @@ def test_repair_finding_success(client, test_db):
     assert "output_file" in repair_result
     assert "output_file_sha256" in repair_result
     assert "input_file_sha256" in repair_result
+    identity_evidence = repair_result["operation_metadata"].get("record_identity_evidence")
+    assert identity_evidence is not None, repair_result["operation_metadata"]
+    assert identity_evidence["status"] == "verified"
+    assert identity_evidence["affected_count"] == 2
 
     # Verify audit fields are present
     assert "output_filename" in repair_result
@@ -85,6 +89,16 @@ def test_repair_finding_success(client, test_db):
     # Verify processed file content (should have 3 rows: Bob,25; Charlie,40; and one Alice,30)
     df_processed = pd.read_csv(processed_path)
     assert len(df_processed) == 3  # Original 5 rows - 2 duplicates removed = 3 rows
+
+    impact = client.get(
+        f"/api/v1/impact-metrics/{dataset_id}",
+        params={"repair_operation_id": repair_result["repair_id"]},
+    )
+    assert impact.status_code == 200, impact.text
+    row_impact = impact.json()["analysis"]["rows"]
+    assert row_impact["verified_retained_count"]["value"] == 3
+    assert row_impact["unique_affected"]["value"] == 2
+    assert row_impact["removed_count"]["value"] == 2
 
     # Verify the specific content and order
     assert df_processed.iloc[0]['name'] == 'Alice' and df_processed.iloc[0]['age'] == 30

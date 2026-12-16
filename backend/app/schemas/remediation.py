@@ -85,10 +85,13 @@ class RemediationActionRequest(BaseModel):
 
 class RemediationPreviewRequest(BaseModel):
     actions: list[RemediationActionRequest] = Field(min_length=1, max_length=5)
+    # Omitted requests continue to use the immutable upload. Artifact continuation
+    # is explicit so legacy clients can never have their source silently changed.
+    source_operation_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class RemediationExecuteRequest(BaseModel):
-    preview_token: str = Field(min_length=64, max_length=64)
+    preview_token: str = Field(min_length=64, max_length=200)
     confirmed: bool
 
 

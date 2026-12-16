@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import json
 import os
 import uuid
@@ -22,6 +23,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db import leakage_models, models
 from app.schemas.remediation import RemediationActionRequest
 from app.utils.file_storage import (
@@ -30,9 +32,16 @@ from app.utils.file_storage import (
     compute_file_sha256,
 )
 from app.utils.row_hashing import hash_row
+from app.services.leakage_detection_service import analyze_target_leakage_features
+from app.services.partition_utils import normalize_partition_label
+from app.services.profiling_service import parse_datetime_series
+from app.services.temporal_analysis_service import evaluate_temporal_partitions
 
 
 _ROW_REFERENCE_LIMIT = 200
+_IDENTITY_EVIDENCE_VERSION = "1.0"
+_IDENTITY_EVIDENCE_MAX_ROWS = 500_000
+_IDENTITY_EVIDENCE_MAX_BYTES = 64 * 1024 * 1024
 _KNOWN_FINDING_TYPES = {
     "exact_duplicate",
     "entity_overlap",
@@ -59,7 +68,10 @@ def _http_error(code: int, detail: str) -> HTTPException:
 
 
 def _canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    )
 
 
 def _sha256_json(value: Any) -> str:
@@ -74,6 +86,285 @@ def _source_row_identity(source_hash: str, source_position: int) -> str:
             "source_row_position": int(source_position),
         }
     )
+
+
+def _identity_evidence_digest(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _load_parent_identity_rows(
+    *,
+    db: Session,
+    dataset: models.Dataset,
+    source_operation_id: str | None,
+    source_hash: str,
+    row_count: int,
+) -> tuple[list[dict[str, Any]] | None, str | None, str | None, int | None]:
+    """Resolve original identities for the exact source artifact being repaired."""
+    if row_count > _IDENTITY_EVIDENCE_MAX_ROWS:
+        return None, "source_exceeds_identity_evidence_row_limit", None, None
+    if source_operation_id is None:
+        if not dataset.file_sha256 or not hmac.compare_digest(
+            str(dataset.file_sha256).lower(), str(source_hash).lower()
+        ):
+            return None, "original_artifact_hash_unavailable", None, None
+        rows = [
+            {
+                "identity": _source_row_identity(str(dataset.file_sha256), ordinal),
+                "original_ordinal": ordinal,
+            }
+            for ordinal in range(row_count)
+        ]
+        return rows, None, str(dataset.file_sha256), row_count
+
+    parent = db.query(models.RepairRecord).filter_by(
+        id=source_operation_id,
+        dataset_id=dataset.id,
+        status="completed",
+    ).first()
+    if parent is None or not parent.output_file_sha256 or not hmac.compare_digest(
+        str(parent.output_file_sha256).lower(), str(source_hash).lower()
+    ):
+        return None, "selected_parent_operation_or_hash_unavailable", None, None
+    metadata = parent.operation_metadata if isinstance(parent.operation_metadata, dict) else {}
+    reference = metadata.get("record_identity_evidence")
+    if not isinstance(reference, dict) or reference.get("status") != "verified":
+        return None, "parent_operation_has_no_verified_identity_mapping", None, None
+    filename = reference.get("filename")
+    expected_hash = reference.get("artifact_sha256")
+    if (
+        not isinstance(filename, str)
+        or Path(filename).name != filename
+        or not isinstance(expected_hash, str)
+    ):
+        return None, "parent_identity_evidence_reference_invalid", None, None
+    root = PROCESSED_DIR.resolve()
+    path = (root / filename).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None, "parent_identity_evidence_path_invalid", None, None
+    if not path.is_file() or path.stat().st_size > _IDENTITY_EVIDENCE_MAX_BYTES:
+        return None, "parent_identity_evidence_missing_or_oversized", None, None
+    actual_hash = compute_file_sha256(path)
+    if not hmac.compare_digest(actual_hash, expected_hash):
+        return None, "parent_identity_evidence_hash_mismatch", None, None
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(_IDENTITY_EVIDENCE_MAX_BYTES + 1)
+        if len(raw) > _IDENTITY_EVIDENCE_MAX_BYTES:
+            return None, "parent_identity_evidence_missing_or_oversized", None, None
+
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate identity evidence key.")
+                result[key] = value
+            return result
+
+        def reject_nonfinite(value):
+            raise ValueError(f"Invalid JSON numeric constant: {value}")
+
+        envelope = json.loads(
+            raw,
+            object_pairs_hook=unique_object,
+            parse_constant=reject_nonfinite,
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return None, "parent_identity_evidence_unreadable", None, None
+    if not isinstance(envelope, dict):
+        return None, "parent_identity_evidence_invalid", None, None
+    digest = envelope.pop("evidence_sha256", None)
+    if (
+        digest != _identity_evidence_digest(envelope)
+        or digest != reference.get("evidence_sha256")
+        or envelope.get("schema_version") != _IDENTITY_EVIDENCE_VERSION
+        or envelope.get("dataset_id") != dataset.id
+        or envelope.get("operation_id") != parent.id
+        or envelope.get("output_sha256") != parent.output_file_sha256
+        or type(envelope.get("row_count")) is not int
+        or envelope.get("row_count") != row_count
+        or type(envelope.get("source_row_count")) is not int
+        or envelope.get("source_row_count") > _IDENTITY_EVIDENCE_MAX_ROWS
+        or envelope.get("source_row_count") < 0
+        or envelope.get("parent_sha256") != parent.input_file_sha256
+        or envelope.get("parent_operation_id") != (
+            metadata.get("artifact_lineage", {}).get("parent_operation_id")
+            if isinstance(metadata.get("artifact_lineage"), dict) else None
+        )
+        or not isinstance(envelope.get("original_sha256"), str)
+        or type(envelope.get("original_record_count")) is not int
+        or envelope.get("original_record_count") > _IDENTITY_EVIDENCE_MAX_ROWS
+        or envelope.get("original_record_count") < 0
+        or envelope.get("original_record_count") < row_count
+        or envelope.get("original_record_count") != reference.get("original_record_count")
+        or not hmac.compare_digest(
+            str(envelope.get("original_sha256", "")).lower(),
+            str(dataset.file_sha256 or "").lower(),
+        )
+    ):
+        return None, "parent_identity_evidence_binding_or_digest_mismatch", None, None
+    rows = envelope.get("retained_records")
+    if (
+        not isinstance(rows, list)
+        or len(rows) != row_count
+        or len(rows) > _IDENTITY_EVIDENCE_MAX_ROWS
+        or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("identity"), str)
+            or type(item.get("original_ordinal")) is not int
+            or item["original_ordinal"] < 0
+            or item["original_ordinal"] >= envelope["original_record_count"]
+            or item.get("identity") != _source_row_identity(
+                envelope["original_sha256"], item["original_ordinal"]
+            )
+            for item in rows
+        )
+        or len({item["identity"] for item in rows}) != row_count
+        or len({item["original_ordinal"] for item in rows}) != row_count
+    ):
+        return None, "parent_identity_mapping_cardinality_or_uniqueness_invalid", None, None
+    return rows, None, envelope["original_sha256"], envelope["original_record_count"]
+
+
+def _identity_entity_value(value: Any) -> Any:
+    if pd.isna(value):
+        return None
+    if hasattr(value, "item"):
+        try:
+            value = value.item()
+        except (TypeError, ValueError):
+            pass
+    if hasattr(value, "isoformat") and not isinstance(value, str):
+        try:
+            return {"type": type(value).__name__, "value": value.isoformat()}
+        except (TypeError, ValueError):
+            pass
+    return {"type": type(value).__name__, "value": str(value)}
+
+
+def _write_record_identity_evidence(
+    *,
+    db: Session,
+    dataset: models.Dataset,
+    record_id: str,
+    source_operation_id: str | None,
+    source_hash: str,
+    frame: pd.DataFrame,
+    output_hash: str,
+    output_source_positions: list[int],
+    quarantine_source_positions: list[int],
+    plan: dict[str, Any],
+) -> tuple[dict[str, Any], Path | None]:
+    parent_rows, unavailable_reason, original_sha256, original_record_count = _load_parent_identity_rows(
+        db=db,
+        dataset=dataset,
+        source_operation_id=source_operation_id,
+        source_hash=source_hash,
+        row_count=len(frame),
+    )
+    if parent_rows is None:
+        return {
+            "status": "unavailable",
+            "schema_version": _IDENTITY_EVIDENCE_VERSION,
+            "reason": unavailable_reason,
+        }, None
+    affected_positions = plan.get("affected_source_row_positions", [])
+    removed_positions = plan.get("rows_to_remove", [])
+    if (
+        len(output_source_positions) > _IDENTITY_EVIDENCE_MAX_ROWS
+        or len(set(output_source_positions)) != len(output_source_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in output_source_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in affected_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in removed_positions)
+        or any(type(position) is not int or not 0 <= position < len(parent_rows) for position in quarantine_source_positions)
+        or len(set(quarantine_source_positions)) != len(quarantine_source_positions)
+    ):
+        return {
+            "status": "unavailable",
+            "schema_version": _IDENTITY_EVIDENCE_VERSION,
+            "reason": "transformation_identity_mapping_invalid",
+        }, None
+
+    retained = [parent_rows[position] for position in output_source_positions]
+    affected = [parent_rows[position]["identity"] for position in sorted(set(affected_positions))]
+    removed = [parent_rows[position]["identity"] for position in sorted(set(removed_positions))]
+    quarantined = [parent_rows[position]["identity"] for position in sorted(set(quarantine_source_positions))]
+    config = plan.get("remediation_configuration", {})
+    configured_entities = config.get("entity_columns") if isinstance(config, dict) else None
+    if not configured_entities and isinstance(config, dict) and config.get("entity_column"):
+        configured_entities = [config["entity_column"]]
+    configured_entities = (
+        list(dict.fromkeys(configured_entities))
+        if isinstance(configured_entities, list) and all(isinstance(x, str) for x in configured_entities)
+        else []
+    )
+    entity_ids: list[str] = []
+    missing_entity_rows = 0
+    if configured_entities and all(column in frame.columns for column in configured_entities):
+        for position in sorted(set(affected_positions)):
+            values = [_identity_entity_value(frame.iloc[position][column]) for column in configured_entities]
+            if any(value is None for value in values):
+                missing_entity_rows += 1
+                continue
+            entity_ids.append(_identity_evidence_digest({
+                "original_sha256": dataset.file_sha256,
+                "entity_columns": configured_entities,
+                "values": values,
+            }))
+    payload = {
+        "schema_version": _IDENTITY_EVIDENCE_VERSION,
+        "dataset_id": dataset.id,
+        "operation_id": record_id,
+        "parent_operation_id": source_operation_id,
+        "original_sha256": original_sha256,
+        "parent_sha256": source_hash,
+        "output_sha256": output_hash,
+        "original_record_count": original_record_count,
+        "source_row_count": len(frame),
+        "row_count": len(retained),
+        "retained_records": retained,
+        "affected_record_ids": affected,
+        "removed_record_ids": removed,
+        "quarantined_record_ids": quarantined,
+        "removed_quarantine_overlap_count": len(set(removed) & set(quarantined)),
+        "entity_columns": configured_entities,
+        "affected_entity_ids": sorted(set(entity_ids)),
+        "missing_entity_identity_rows": missing_entity_rows,
+        "entity_identity_complete": (
+            not affected_positions
+            or (bool(configured_entities) and missing_entity_rows == 0)
+        ),
+    }
+    evidence = {**payload, "evidence_sha256": _identity_evidence_digest(payload)}
+    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    evidence_path = PROCESSED_DIR / f"{record_id}-record-identities.json"
+    created = False
+    try:
+        with evidence_path.open("x", encoding="utf-8", newline="") as output:
+            created = True
+            json.dump(evidence, output, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            output.flush()
+            os.fsync(output.fileno())
+    except Exception:
+        if created:
+            evidence_path.unlink(missing_ok=True)
+        raise
+    return {
+        "status": "verified",
+        "schema_version": _IDENTITY_EVIDENCE_VERSION,
+        "filename": evidence_path.name,
+        "artifact_sha256": compute_file_sha256(evidence_path),
+        "evidence_sha256": evidence["evidence_sha256"],
+        "original_sha256": original_sha256,
+        "original_record_count": evidence["original_record_count"],
+        "row_count": len(retained),
+        "affected_count": len(affected),
+        "removed_count": len(removed),
+        "quarantined_count": len(quarantined),
+        "identity_coverage": 1.0 if len(retained) == len(output_source_positions) else 0.0,
+    }, evidence_path
 
 
 def _safe_source_path(dataset: models.Dataset) -> Path:
@@ -118,6 +409,76 @@ def _source_state(dataset: models.Dataset) -> tuple[Path, str, pd.DataFrame]:
     return source_path, source_hash, _read_source(dataset, source_path)
 
 
+def _repair_source_state(
+    *, db: Session, dataset: models.Dataset, source_operation_id: str | None
+) -> tuple[Path, str, pd.DataFrame, list[dict[str, Any]]]:
+    """Resolve an explicitly selected, verified artifact without trusting client paths."""
+    if source_operation_id is None:
+        source_path, source_hash, frame = _source_state(dataset)
+        return source_path, source_hash, frame, _active_split_constraints(dataset, source_hash)
+
+    source_record = (
+        db.query(models.RepairRecord)
+        .join(models.Dataset, models.Dataset.id == models.RepairRecord.dataset_id)
+        .filter(
+            models.RepairRecord.id == source_operation_id,
+            models.RepairRecord.dataset_id == dataset.id,
+            models.Dataset.owner_user_id == dataset.owner_user_id,
+            models.RepairRecord.operation_type == "consolidated_remediation",
+            models.RepairRecord.status == "completed",
+        )
+        .first()
+    )
+    if source_record is None:
+        # Do not disclose whether an inaccessible artifact exists.
+        raise _http_error(status.HTTP_404_NOT_FOUND, "Verified repair artifact not found")
+    metadata = source_record.operation_metadata
+    if not isinstance(metadata, dict) or not isinstance(source_record.output_filename, str):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact lineage is unavailable")
+    filename = source_record.output_filename
+    if Path(filename).name != filename:
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact identity is invalid")
+    root = PROCESSED_DIR.resolve()
+    path = (root / filename).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact path is invalid") from None
+    if not path.is_file():
+        raise _http_error(status.HTTP_404_NOT_FOUND, "Repair artifact file is unavailable")
+    expected_hash = source_record.output_file_sha256
+    actual_hash = compute_file_sha256(path)
+    if not expected_hash or not hmac.compare_digest(actual_hash, expected_hash):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact content hash validation failed")
+    verification = metadata.get("verification")
+    if not isinstance(verification, dict) or verification.get("all_checks_passed") is not True:
+        raise _http_error(status.HTTP_409_CONFLICT, "Only fully verified repair outputs can continue")
+    try:
+        frame = pd.read_csv(path, dtype=str) if path.suffix.lower() == ".csv" else pd.read_excel(path, dtype=str)
+    except Exception as exc:
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact could not be read") from exc
+    lineage = metadata.get("artifact_lineage")
+    if isinstance(lineage, dict) and (
+        lineage.get("output_sha256") != expected_hash
+        or lineage.get("parent_sha256") != source_record.input_file_sha256
+    ):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact lineage hash binding is invalid")
+    # Older successful outputs predate hash-bound lineage. They may be explicitly
+    # selected as data sources, but cannot carry forward unproven constraints.
+    constraints = lineage.get("active_constraints", []) if isinstance(lineage, dict) else []
+    if not isinstance(constraints, list):
+        raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact constraint lineage is invalid")
+    for item in constraints:
+        if (
+            not isinstance(item, dict)
+            or item.get("content_sha256") != expected_hash
+            or not isinstance(item.get("configuration"), dict)
+            or item["configuration"].get("kind") not in {"group_aware", "chronological"}
+        ):
+            raise _http_error(status.HTTP_409_CONFLICT, "Repair artifact constraints are not hash-bound")
+    return path, actual_hash, frame, constraints
+
+
 def _normalize_rows(value: Any, *, label: str, row_count: int) -> list[int]:
     if not isinstance(value, list) or not value:
         raise ValueError(f"{label} must contain row positions")
@@ -138,7 +499,7 @@ def _text(value: Any) -> str:
 
 
 def _normalize_partition(value: Any) -> str:
-    return _text(value).casefold()
+    return normalize_partition_label(value)
 
 
 def _load_selected_findings(
@@ -480,6 +841,23 @@ def _validate_target_finding(
         ):
             raise ValueError("Persisted deterministic target evidence no longer matches the source")
         return
+    if detection == "near_exact_target_copy":
+        analysis = analyze_target_leakage_features(frame, target_column)
+        current = next(
+            (
+                candidate["evidence"]
+                for candidate in analysis["candidates"]
+                if candidate["evidence"].get("feature_column") == feature_column
+                and candidate["evidence"].get("detection")
+                == "near_exact_target_copy"
+            ),
+            None,
+        )
+        if current != evidence:
+            raise ValueError(
+                "The suspected target-copy evidence no longer matches the source"
+            )
+        return
     raise ValueError("Target-leakage detection kind is unsupported for confirmed exclusion")
 
 
@@ -499,19 +877,8 @@ def _validate_temporal_finding(
         or split_column not in frame.columns
     ):
         raise ValueError("Time/split selection does not match persisted temporal evidence")
-    parsed = pd.to_datetime(
-        frame[time_column], errors="coerce", utc=True
-    ).dt.tz_convert(None)
-    split_values = frame[split_column].map(_normalize_partition)
-    valid = parsed.notna() & split_values.ne("")
-    actual: dict[str, dict[str, Any]] = {}
-    for partition in sorted(set(split_values[valid].tolist())):
-        values = parsed[valid & split_values.eq(partition)]
-        actual[partition] = {
-            "min_time": values.min().isoformat(),
-            "max_time": values.max().isoformat(),
-            "valid_rows": int(len(values)),
-        }
+    evaluation = evaluate_temporal_partitions(frame, time_column, split_column)
+    actual = evaluation["splits"]
     expected = evidence.get("splits")
     if not isinstance(expected, dict) or not expected:
         raise ValueError("Temporal finding has no split range evidence")
@@ -536,32 +903,39 @@ def _validate_temporal_finding(
         }
     if actual != expected_normalized:
         raise ValueError("Temporal split range evidence no longer matches the current source")
-    invalid_rows = int(parsed.isna().sum())
+    invalid_rows = evaluation["invalid_timestamp_rows"]
     if evidence.get("missing_split_rows") is None:
         # Historical findings counted missing split memberships together with
         # invalid timestamps; keep their persisted evidence revalidatable.
-        invalid_rows = int((parsed.isna() | split_values.eq("")).sum())
-    elif int(evidence.get("missing_split_rows")) != int(split_values.eq("").sum()):
+        invalid_rows = int(
+            evaluation["invalid_timestamp_rows"]
+            + evaluation["missing_split_rows"]
+        )
+    elif int(evidence.get("missing_split_rows")) != evaluation["missing_split_rows"]:
         raise ValueError("Temporal missing split count no longer matches the source")
     if int(evidence.get("invalid_timestamp_rows", -1)) != invalid_rows:
         raise ValueError("Temporal invalid timestamp count no longer matches the source")
-    conventional_order = ["train", "validation", "val", "test"]
-    ordered_partitions = sorted(
-        actual,
-        key=lambda name: (
-            conventional_order.index(name)
-            if name in conventional_order
-            else len(conventional_order) + sorted(actual).index(name)
-        ),
-    )
-    overlapping = False
-    for index, earlier in enumerate(ordered_partitions):
-        for later in ordered_partitions[index + 1 :]:
-            earlier_max = pd.to_datetime(actual[earlier]["max_time"], utc=True)
-            later_min = pd.to_datetime(actual[later]["min_time"], utc=True)
-            overlapping = overlapping or later_min <= earlier_max
-    if not overlapping:
+    violations = evaluation["violations"]
+    evidence_earlier = evidence.get("earlier_split")
+    evidence_later = evidence.get("later_split")
+    if evidence_earlier is not None and evidence_later is not None:
+        matching_violations = [
+            item
+            for item in violations
+            if item["earlier_split"] == _normalize_partition(evidence_earlier)
+            and item["later_split"] == _normalize_partition(evidence_later)
+        ]
+    else:
+        matching_violations = violations
+    if not matching_violations:
         raise ValueError("The persisted temporal overlap condition no longer holds")
+    if "affected_records" in evidence:
+        persisted_records = evidence.get("affected_records")
+        if (
+            not isinstance(persisted_records, list)
+            or persisted_records != matching_violations[0]["affected_records"]
+        ):
+            raise ValueError("Temporal affected-row evidence no longer matches the source")
     return None
 
 
@@ -697,6 +1071,32 @@ def _analysis_configuration_snapshot(
     }
 
 
+def _active_split_constraints(
+    dataset: models.Dataset, source_hash: str
+) -> list[dict[str, Any]]:
+    profile = dataset.profile if isinstance(dataset.profile, dict) else {}
+    stored = profile.get("active_split_constraints", [])
+    if not isinstance(stored, list):
+        return []
+    constraints: list[dict[str, Any]] = []
+    for entry in stored:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("source_file_sha256") != source_hash:
+            raise _http_error(
+                status.HTTP_409_CONFLICT,
+                "The source changed after split constraints were established; review the dataset before repairing it.",
+            )
+        config = entry.get("configuration")
+        if (
+            isinstance(config, dict)
+            and config.get("kind") in {"group_aware", "chronological"}
+            and isinstance(config.get("split_column"), str)
+        ):
+            constraints.append(dict(config))
+    return constraints
+
+
 def _post_remediation_detector_results(
     frame: pd.DataFrame,
     analysis_configuration: dict[str, Any],
@@ -789,46 +1189,9 @@ def _post_remediation_detector_results(
             "skipped", None, "No valid target column is configured."
         )
     else:
-        target_raw = frame[target_column]
-        target_values = target_raw.astype("string").str.strip()
-        target_valid = target_raw.notna() & target_values.ne("").fillna(False)
-        missing_targets = int((~target_valid).sum())
-        valid_targets = target_values[target_valid]
-        target_candidates = 0
-        if valid_targets.nunique() > 1:
-            for feature_column in frame.columns:
-                if feature_column == target_column:
-                    continue
-                feature_raw = frame[feature_column]
-                feature_values = feature_raw.astype("string").str.strip()
-                valid_features = (
-                    feature_raw.notna()
-                    & feature_values.ne("").fillna(False)
-                    & target_valid
-                )
-                features = feature_values[valid_features]
-                targets = target_values[valid_features]
-                if features.nunique() <= 1 or targets.nunique() <= 1:
-                    continue
-                mapping: dict[str, str] = {}
-                consistent = True
-                for feature, target in zip(features.tolist(), targets.tolist()):
-                    prior = mapping.setdefault(str(feature), str(target))
-                    if prior != str(target):
-                        consistent = False
-                        break
-                if not consistent:
-                    continue
-                unique_features = set(mapping)
-                unique_targets = set(mapping.values())
-                cardinality_ratio = len(unique_features) / max(1, len(features))
-                if (
-                    len(unique_features) >= 5
-                    and len(unique_features) > len(unique_targets)
-                    and cardinality_ratio >= 0.8
-                ):
-                    continue
-                target_candidates += 1
+        target_analysis = analyze_target_leakage_features(frame, target_column)
+        missing_targets = target_analysis["missing_target_rows"]
+        target_candidates = len(target_analysis["candidates"])
         target_status = (
             "review_required"
             if target_candidates or missing_targets
@@ -864,40 +1227,30 @@ def _post_remediation_detector_results(
             "Chronological ordering is not interpreted for a randomized-holdout objective.",
         )
     else:
-        parsed_times = pd.to_datetime(frame[time_column], errors="coerce", utc=True)
-        split_values = frame[split_column].map(_normalize_partition)
-        invalid_times = int(parsed_times.isna().sum())
-        missing_memberships = int((split_values == "").sum())
-        ranges: dict[str, tuple[Any, Any]] = {}
-        for label in sorted(set(split_values) - {""}):
-            selected = parsed_times[(split_values == label) & parsed_times.notna()]
-            if len(selected):
-                ranges[label] = (selected.min(), selected.max())
-        conventional = ["train", "validation", "val", "test"]
-        ordered_labels = sorted(
-            ranges,
-            key=lambda label: (
-                conventional.index(label)
-                if label in conventional
-                else len(conventional) + sorted(ranges).index(label)
-            ),
-        )
-        overlaps = 0
-        for index, earlier in enumerate(ordered_labels):
-            for later in ordered_labels[index + 1 :]:
-                if ranges[later][0] <= ranges[earlier][1]:
-                    overlaps += 1
+        evaluation = evaluate_temporal_partitions(frame, time_column, split_column)
+        invalid_times = evaluation["invalid_timestamp_rows"]
+        missing_memberships = evaluation["missing_split_rows"]
+        overlaps = len(evaluation["violations"])
+        cannot_order = evaluation["ordered_partitions"] is None
+        review_reasons = []
+        if overlaps:
+            review_reasons.append(f"{overlaps} temporal partition overlaps")
+        if invalid_times:
+            review_reasons.append(f"{invalid_times} missing/invalid timestamps")
+        if missing_memberships:
+            review_reasons.append(
+                f"{missing_memberships} missing split memberships"
+            )
+        if cannot_order:
+            review_reasons.append(
+                "chronological train/test partition roles could not be established"
+            )
         detector_results["temporal_leakage"] = result(
             "review_required"
-            if overlaps or invalid_times or missing_memberships
+            if overlaps or invalid_times or missing_memberships or cannot_order
             else "passed",
             overlaps,
-            (
-                f"{overlaps} temporal partition overlaps; {invalid_times} missing/invalid "
-                f"timestamps and {missing_memberships} missing split memberships."
-                if overlaps or invalid_times or missing_memberships
-                else None
-            ),
+            "; ".join(review_reasons) or None,
         )
 
     if not split_available:
@@ -918,7 +1271,7 @@ def _post_remediation_detector_results(
         matching_columns = configured_keys or [
             column
             for column in frame.columns
-            if column != split_column and column.lower() != "id"
+            if column != split_column
         ]
         if not matching_columns:
             detector_results["train_test_contamination"] = result(
@@ -1123,6 +1476,63 @@ def _choose_group_test_entities(
     }
 
 
+def _assign_groups_at_chronological_cutoff(
+    frame: pd.DataFrame,
+    *,
+    entity_columns: list[str],
+    time_column: str,
+    cutoff_value: str,
+    train_label: str,
+    test_label: str,
+) -> tuple[dict[int, str], set[str], dict[str, Any]]:
+    """Assign whole entities by chronology or reject an unsatisfiable cutoff."""
+    if any(column not in frame.columns for column in [*entity_columns, time_column]):
+        raise ValueError("Joint group/chronological split columns are unavailable")
+    if any(frame[column].isna().any() for column in entity_columns):
+        raise ValueError("Joint group/chronological split requires complete entity keys")
+    if any(not _text(value) for column in entity_columns for value in frame[column].tolist()):
+        raise ValueError("Joint group/chronological split requires non-empty entity keys")
+    parsed = parse_datetime_series(frame[time_column]).dt.tz_convert(None)
+    if parsed.isna().any():
+        raise ValueError("Joint group/chronological split requires valid timestamps on every row")
+    try:
+        cutoff = pd.to_datetime(cutoff_value, errors="raise", utc=True).tz_convert(None)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Joint group/chronological split cutoff is invalid") from exc
+
+    keys = [
+        _canonical_json([_text(frame[column].iloc[position]) for column in entity_columns])
+        for position in range(len(frame))
+    ]
+    assignments: dict[int, str] = {}
+    test_groups: set[str] = set()
+    group_sides: dict[str, bool] = {}
+    for position, key in enumerate(keys):
+        is_test = bool(parsed.iloc[position] > cutoff)
+        previous = group_sides.setdefault(key, is_test)
+        if previous != is_test:
+            raise ValueError(
+                "No feasible joint split: at least one entity has rows on both sides "
+                "of the chronological cutoff. Choose a compatible cutoff or explicitly "
+                "exclude/quarantine the affected records."
+            )
+        assignments[position] = test_label if is_test else train_label
+        if is_test:
+            test_groups.add(key)
+    test_rows = sum(value == test_label for value in assignments.values())
+    if test_rows == 0 or test_rows == len(frame):
+        raise ValueError("The chronological cutoff must leave rows in both partitions")
+    return assignments, test_groups, {
+        "algorithm": "chronological_cutoff_with_group_isolation_v1",
+        "entity_group_count": len(group_sides),
+        "test_group_count": len(test_groups),
+        "test_row_count": test_rows,
+        "actual_test_row_ratio": test_rows / max(1, len(frame)),
+        "entity_columns": entity_columns,
+        "group_assignment": "entities remain wholly on one chronological side",
+    }
+
+
 def _build_plan(
     *,
     db: Session,
@@ -1130,12 +1540,22 @@ def _build_plan(
     source_hash: str,
     frame: pd.DataFrame,
     actions: list[RemediationActionRequest],
+    inherited_constraints: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     analysis_configuration = _analysis_configuration_snapshot(dataset, frame)
     row_removals: dict[int, list[str]] = {}
     quarantine_positions: set[int] = set()
     split_updates: dict[str, dict[int, str]] = {}
-    split_configurations: list[dict[str, Any]] = []
+    split_configurations = (
+        [
+            dict(item.get("configuration", item))
+            for item in inherited_constraints
+            if isinstance(item, dict)
+            and isinstance(item.get("configuration", item), dict)
+        ]
+        if inherited_constraints is not None
+        else _active_split_constraints(dataset, source_hash)
+    )
     duplicate_group_constraints: list[dict[str, Any]] = []
     contamination_constraints: list[dict[str, Any]] = []
     excluded_columns: set[str] = set()
@@ -1419,8 +1839,10 @@ def _build_plan(
                         _validate_temporal_finding(
                             finding, frame, time_column, split_column
                         )
-                        parsed_time = pd.to_datetime(frame[time_column], errors="coerce", utc=True)
-                        cutoff = pd.to_datetime(action.cutoff, errors="raise", utc=True)
+                        parsed_time = parse_datetime_series(frame[time_column]).dt.tz_convert(None)
+                        cutoff = pd.to_datetime(
+                            action.cutoff, errors="raise", utc=True
+                        ).tz_convert(None)
                     except Exception as exc:
                         if isinstance(exc, ValueError):
                             raise
@@ -1429,14 +1851,47 @@ def _build_plan(
                         raise ValueError(
                             "Chronological split rebuilding is unavailable while any timestamp is invalid or missing"
                         )
-                    updates = {
-                        int(position): (
-                            action.train_label.strip()
-                            if value <= cutoff
-                            else action.test_label.strip()
+                    active_group = next(
+                        (
+                            item
+                            for item in split_configurations
+                            if item.get("kind") == "group_aware"
+                            and item.get("split_column") == split_column
+                        ),
+                        None,
+                    )
+                    if active_group:
+                        entity_columns = active_group.get("entity_columns")
+                        if not isinstance(entity_columns, list):
+                            entity_column = active_group.get("entity_column")
+                            entity_columns = [entity_column] if isinstance(entity_column, str) else []
+                        if (
+                            _normalize_partition(active_group.get("train_label"))
+                            != _normalize_partition(action.train_label)
+                            or _normalize_partition(active_group.get("test_label"))
+                            != _normalize_partition(action.test_label)
+                        ):
+                            raise ValueError(
+                                "The new chronological repair conflicts with the active group-split labels."
+                            )
+                        updates, _, _ = _assign_groups_at_chronological_cutoff(
+                            frame,
+                            entity_columns=entity_columns,
+                            time_column=time_column,
+                            cutoff_value=action.cutoff,
+                            train_label=action.train_label.strip(),
+                            test_label=action.test_label.strip(),
                         )
-                        for position, value in enumerate(parsed_time)
-                    }
+                        active_group["joint_chronological_constraint"] = True
+                    else:
+                        updates = {
+                            int(position): (
+                                action.train_label.strip()
+                                if value <= cutoff
+                                else action.test_label.strip()
+                            )
+                            for position, value in enumerate(parsed_time)
+                        }
                     labels = set(updates.values())
                     if len(labels) != 2:
                         raise ValueError("The cutoff must create non-empty train and test partitions")
@@ -1463,6 +1918,7 @@ def _build_plan(
                                 "cutoff": cutoff.isoformat(),
                                 "train_label": action.train_label.strip(),
                                 "test_label": action.test_label.strip(),
+                                "joint_chronological_constraint": bool(active_group),
                                 "finding_ids": [str(finding.id)],
                             }
                         )
@@ -1572,12 +2028,6 @@ def _build_plan(
         # Multiple independent split columns are permitted. Each column is
         # rewritten independently; conflict checks below handle repeated ones.
         pass
-    split_columns = [item.get("split_column") for item in split_configurations]
-    if len(set(split_columns)) != len(split_columns):
-        raise _http_error(
-            status.HTTP_409_CONFLICT,
-            "More than one action changes the same split column; create a single compatible split plan",
-        )
     for split_column, assignments in split_updates.items():
         if any(position in assignments for position in row_removals):
             # Removing a row that would otherwise be reassigned is not
@@ -1642,40 +2092,127 @@ def _build_plan(
                 status.HTTP_409_CONFLICT,
                 "At least two distinct entities are required to create a group-aware split",
             )
-        test_entities, balance_summary = _choose_group_test_entities(
-            frame,
-            entity_columns=entity_columns,
-            target_column=action.target_column,
-            test_ratio=action.test_ratio,
-            random_seed=action.random_seed,
+        chronological = next(
+            (
+                item
+                for item in split_configurations
+                if item.get("kind") == "chronological"
+                and item.get("split_column") == split_column
+            ),
+            None,
         )
-        updates = {
-            int(position): (
-                action.test_label.strip()
-                if row_entity_keys[position] in test_entities
-                else action.train_label.strip()
+        if chronological:
+            if (
+                _normalize_partition(action.train_label)
+                != _normalize_partition(chronological.get("train_label"))
+                or _normalize_partition(action.test_label)
+                != _normalize_partition(chronological.get("test_label"))
+            ):
+                raise _http_error(
+                    status.HTTP_409_CONFLICT,
+                    "Group-aware and chronological actions on one split column must use matching train/test labels",
+                )
+            try:
+                updates, test_entities, balance_summary = _assign_groups_at_chronological_cutoff(
+                    frame,
+                    entity_columns=entity_columns,
+                    time_column=str(chronological.get("time_column")),
+                    cutoff_value=str(chronological.get("cutoff")),
+                    train_label=action.train_label.strip(),
+                    test_label=action.test_label.strip(),
+                )
+            except (TypeError, ValueError) as exc:
+                raise _http_error(status.HTTP_409_CONFLICT, str(exc)) from exc
+            balance_summary["requested_test_ratio"] = action.test_ratio
+            balance_summary["random_seed"] = action.random_seed
+            balance_summary["ratio_is_best_effort"] = True
+            balance_summary["joint_chronological_constraint"] = True
+        else:
+            test_entities, balance_summary = _choose_group_test_entities(
+                frame,
+                entity_columns=entity_columns,
+                target_column=action.target_column,
+                test_ratio=action.test_ratio,
+                random_seed=action.random_seed,
             )
-            for position in range(len(frame))
-        }
-        split_updates.setdefault(split_column, {}).update(updates)
-        split_configurations.append(
-            {
-                "kind": "group_aware",
-                "entity_column": entity_columns[0] if len(entity_columns) == 1 else None,
-                "entity_columns": entity_columns,
-                "split_column": split_column,
-                "test_ratio": action.test_ratio,
-                "random_seed": action.random_seed,
-                "train_label": action.train_label.strip(),
-                "test_label": action.test_label.strip(),
-                **balance_summary,
-                "finding_ids": result["applied_finding_ids"],
+            updates = {
+                int(position): (
+                    action.test_label.strip()
+                    if row_entity_keys[position] in test_entities
+                    else action.train_label.strip()
+                )
+                for position in range(len(frame))
             }
+        existing_updates = split_updates.get(split_column, {})
+        if existing_updates and any(
+            _normalize_partition(existing_updates.get(position))
+            != _normalize_partition(label)
+            for position, label in updates.items()
+        ):
+            raise _http_error(
+                status.HTTP_409_CONFLICT,
+                "Joint split constraints produced conflicting partition assignments",
+            )
+        split_updates.setdefault(split_column, {}).update(updates)
+        group_configuration = next(
+            (
+                item for item in split_configurations
+                if item.get("kind") == "group_aware"
+                and item.get("split_column") == split_column
+            ),
+            None,
         )
+        if group_configuration is not None:
+            previous_columns = group_configuration.get("entity_columns")
+            if not isinstance(previous_columns, list):
+                previous_columns = [group_configuration.get("entity_column")]
+            if (
+                previous_columns != entity_columns
+                or _normalize_partition(group_configuration.get("train_label"))
+                != _normalize_partition(action.train_label)
+                or _normalize_partition(group_configuration.get("test_label"))
+                != _normalize_partition(action.test_label)
+            ):
+                raise _http_error(
+                    status.HTTP_409_CONFLICT,
+                    "The new group repair conflicts with the active entity or partition-label constraint.",
+                )
+            group_configuration.update(balance_summary)
+            group_configuration["joint_chronological_constraint"] = bool(chronological)
+            group_configuration["finding_ids"] = sorted(
+                set(group_configuration.get("finding_ids", []))
+                | set(result["applied_finding_ids"])
+            )
+        else:
+            split_configurations.append(
+                {
+                    "kind": "group_aware",
+                    "entity_column": entity_columns[0] if len(entity_columns) == 1 else None,
+                    "entity_columns": entity_columns,
+                    "split_column": split_column,
+                    "test_ratio": action.test_ratio,
+                    "random_seed": action.random_seed,
+                    "train_label": action.train_label.strip(),
+                    "test_label": action.test_label.strip(),
+                    "joint_chronological_constraint": bool(chronological),
+                    **balance_summary,
+                    "finding_ids": result["applied_finding_ids"],
+                }
+            )
 
-    if len(split_configurations) > 1 and len(
-        {item["split_column"] for item in split_configurations}
-    ) != len(split_configurations):
+    configs_by_column: dict[str, list[dict[str, Any]]] = {}
+    for item in split_configurations:
+        configs_by_column.setdefault(str(item.get("split_column")), []).append(item)
+    for configs in configs_by_column.values():
+        if len(configs) <= 1:
+            continue
+        kinds = {item.get("kind") for item in configs}
+        if (
+            len(configs) == 2
+            and kinds == {"group_aware", "chronological"}
+            and any(item.get("joint_chronological_constraint") for item in configs)
+        ):
+            continue
         raise _http_error(
             status.HTTP_409_CONFLICT,
             "The plan contains incompatible split changes for the same column",
@@ -1916,11 +2453,12 @@ def _build_plan(
     plan_core["source_output_identical"] = preview_output.reset_index(drop=True).equals(
         frame.reset_index(drop=True)
     )
+    preview_timestamp = datetime.now(timezone.utc).isoformat()
     preview_digest = _sha256_json(plan_core)
     return {
         **plan_core,
         "preview_digest": preview_digest,
-        "preview_token": preview_digest,
+        "preview_token": f"{preview_digest}|{preview_timestamp}",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "execution_status": "previewed",
         "user_confirmation": False,
@@ -2034,6 +2572,7 @@ def _response_for_plan(record: models.RepairRecord) -> dict[str, Any]:
         "original_file_sha256": record.input_file_sha256,
         "output_file_sha256": record.output_file_sha256,
         "output_filename": record.output_filename,
+        "source_operation_id": metadata.get("source_operation_id"),
         "plan": public_plan,
     }
 
@@ -2043,25 +2582,31 @@ def preview_remediation_plan(
     dataset: models.Dataset,
     actions: list[RemediationActionRequest],
     db: Session,
+    source_operation_id: str | None = None,
 ) -> dict[str, Any]:
     if dataset.format.upper() not in {"CSV", "XLSX"}:
         raise _http_error(
             status.HTTP_400_BAD_REQUEST,
             "Consolidated remediation supports tabular CSV and XLSX datasets only",
         )
-    _, source_hash, frame = _source_state(dataset)
+    source_path, source_hash, frame, inherited_constraints = _repair_source_state(
+        db=db, dataset=dataset, source_operation_id=source_operation_id
+    )
     plan = _build_plan(
         db=db,
         dataset=dataset,
         source_hash=source_hash,
         frame=frame,
         actions=actions,
+        inherited_constraints=inherited_constraints,
     )
     record_id = str(uuid.uuid4())
     metadata = {
         **plan,
         "plan_id": record_id,
-        "source_storage_filename": dataset.storage_filename,
+        "source_operation_id": source_operation_id,
+        "source_storage_filename": source_path.name,
+        "source_artifact_sha256": source_hash,
         "final_output_filename": f"{record_id}-final.csv",
         "repair_report_filename": f"{record_id}-repair-report.csv",
         "manifest_filename": f"{record_id}-manifest.json",
@@ -2604,9 +3149,9 @@ def _verify_plan(
             and split_column in output_frame.columns
         )
         if valid:
-            parsed = pd.to_datetime(
-                output_frame[time_column], errors="coerce", utc=True
-            )
+            parsed = parse_datetime_series(
+                output_frame[time_column]
+            ).dt.tz_convert(None)
             split_values = output_frame[split_column].map(_normalize_partition)
             train_label = _normalize_partition(config.get("train_label"))
             test_label = _normalize_partition(config.get("test_label"))
@@ -3170,15 +3715,46 @@ def execute_remediation_plan(
             status.HTTP_428_PRECONDITION_REQUIRED,
             "Explicit confirmation is required before generating remediation outputs",
         )
-    if not isinstance(preview_token, str) or preview_token != plan.get("preview_token"):
+    # Parse composite token: hash|timestamp (using | as separator since timestamp contains .)
+    try:
+        expected_hash, expected_timestamp_str = preview_token.split("|", 1)
+    except ValueError:
+        raise _http_error(status.HTTP_409_CONFLICT, "Invalid preview token format")
+    # Validate token expiration
+    try:
+        expected_timestamp = datetime.fromisoformat(expected_timestamp_str)
+        # Ensure timestamp is timezone-aware (assume UTC if naive)
+        if expected_timestamp.tzinfo is None:
+            expected_timestamp = expected_timestamp.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        age_seconds = (now - expected_timestamp).total_seconds()
+        if age_seconds > settings.PREVIEW_TOKEN_TTL_SECONDS:
+            raise _http_error(
+                status.HTTP_409_CONFLICT,
+                f"Preview token expired (age: {int(age_seconds)}s, max: {settings.PREVIEW_TOKEN_TTL_SECONDS}s). Request a new preview.",
+            )
+    except ValueError:
+        raise _http_error(status.HTTP_409_CONFLICT, "Invalid preview token timestamp")
+    # Validate payload hash matches stored preview token
+    stored_token = plan.get("preview_token", "")
+    try:
+        stored_hash = stored_token.split("|", 1)[0]
+    except (ValueError, IndexError):
+        stored_hash = stored_token
+    if not hmac.compare_digest(expected_hash, stored_hash):
         raise _http_error(status.HTTP_409_CONFLICT, "The remediation preview token is invalid")
+
     if record.status == "completed" and record.operation_type == "consolidated_remediation":
         return _response_for_plan(record)
     if record.status != "previewed" or record.operation_type != "remediation_plan":
         raise _http_error(status.HTTP_409_CONFLICT, "This remediation plan is no longer executable")
 
     try:
-        source_path, source_hash, frame = _source_state(dataset)
+        source_path, source_hash, frame, inherited_constraints = _repair_source_state(
+            db=db,
+            dataset=dataset,
+            source_operation_id=plan.get("source_operation_id"),
+        )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_409_CONFLICT:
             record.status = "stale"
@@ -3200,6 +3776,7 @@ def execute_remediation_plan(
             source_hash=source_hash,
             frame=frame,
             actions=action_requests,
+            inherited_constraints=inherited_constraints,
         )
     except HTTPException:
         record.status = "stale"
@@ -3455,6 +4032,28 @@ def execute_remediation_plan(
         if result_status == "fully_remediated_for_selected_rules" and unresolved_ids:
             result_status = "partially_remediated"
 
+        identity_evidence = {
+            "status": "unavailable",
+            "schema_version": _IDENTITY_EVIDENCE_VERSION,
+            "reason": "repair_artifact_verification_failed",
+        }
+        identity_evidence_path = None
+        if verification.get("all_checks_passed") is True:
+            identity_evidence, identity_evidence_path = _write_record_identity_evidence(
+                db=db,
+                dataset=dataset,
+                record_id=plan_id,
+                source_operation_id=plan.get("source_operation_id"),
+                source_hash=source_hash,
+                frame=frame,
+                output_hash=final_hash,
+                output_source_positions=output_source_row_positions,
+                quarantine_source_positions=quarantine_source_row_positions,
+                plan=plan,
+            )
+            if identity_evidence_path is not None:
+                created_paths.append(identity_evidence_path)
+
         report_manifest = {
             "remediation_plan_version": plan.get("version"),
             "plan_id": plan_id,
@@ -3475,6 +4074,10 @@ def execute_remediation_plan(
             "final_column_count": len(verified_output.columns),
             "removed_row_count": len(plan.get("rows_to_remove", [])),
             "quarantined_row_count": len(plan.get("quarantine_source_row_positions", [])),
+            "record_identity_evidence": {
+                key: value for key, value in identity_evidence.items()
+                if key != "filename"
+            },
             "target_column": plan.get("remediation_configuration", {}).get(
                 "target_column"
             ),
@@ -3568,13 +4171,56 @@ def execute_remediation_plan(
             "repair_report_sha256": report_hash,
             "manifest_sha256": manifest_hash,
             "quarantine_output_sha256": quarantine_hash,
+            "record_identity_evidence": identity_evidence,
             "final_row_count": len(verified_output),
             "final_column_count": len(verified_output.columns),
             "removed_row_count": len(plan.get("rows_to_remove", [])),
             "quarantined_row_count": len(plan.get("quarantine_source_row_positions", [])),
             "completed_at": datetime.now(timezone.utc).isoformat(),
             "final_status": result_status,
+            "artifact_lineage": {
+                "parent_operation_id": plan.get("source_operation_id"),
+                "parent_sha256": source_hash,
+                "output_sha256": final_hash,
+                "active_constraints": (
+                    [
+                        {
+                            "content_sha256": final_hash,
+                            "configuration": config,
+                        }
+                        for config in plan.get("split_configurations", [])
+                        if verification.get("all_checks_passed") is True
+                        and config.get("kind") in {"group_aware", "chronological"}
+                    ]
+                    if verification.get("all_checks_passed") is True
+                    else []
+                ),
+            },
         }
+        if (
+            verification["all_checks_passed"]
+            and plan.get("split_configurations")
+            and not plan.get("source_operation_id")
+        ):
+            check_by_kind = {
+                "group_aware": "entity_groups_separated",
+                "chronological": "chronological_order_verified",
+            }
+            checks = verification.get("checks", {})
+            active_constraints = []
+            for config in plan["split_configurations"]:
+                required_check = check_by_kind.get(config.get("kind"))
+                if required_check and checks.get(required_check) is True:
+                    active_constraints.append(
+                        {
+                            "source_file_sha256": source_hash,
+                            "configuration": config,
+                        }
+                    )
+            profile = dict(dataset.profile) if isinstance(dataset.profile, dict) else {}
+            profile["active_split_constraints"] = active_constraints
+            dataset.profile = profile
+            db.add(dataset)
         record.operation_type = "consolidated_remediation"
         record.status = "completed" if verification["all_checks_passed"] else "failed"
         record.output_filename = output_path.name

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 import uuid
 from typing import List, Optional, Literal
-from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status, UploadFile, File
 from sqlalchemy import case, cast, func, or_, String
 from sqlalchemy.orm import Session
 import pandas as pd
@@ -16,8 +16,11 @@ from app.schemas.profiling import DatasetProfilingRead
 from app.schemas.split_strategy import SplitGenerationRequest, SplitGenerationResponse
 from app.services.profiling_service import (
     build_dataset_column_metadata,
+    parse_datetime_series,
     profile_tabular_file,
 )
+from app.services.partition_utils import normalize_partition_label
+from app.services.temporal_analysis_service import evaluate_temporal_partitions
 from app.services.leakage_detection_service import detect_exact_duplicates, detect_entity_overlap, detect_target_leakage, detect_temporal_leakage, detect_train_test_contamination
 from app.services.column_recommendation_service import recommend_columns
 from app.services.split_strategy_service import (
@@ -35,32 +38,60 @@ router = APIRouter()
 
 
 def _mark_analysis_failed(db: Session, dataset_id: str, user_id: str) -> None:
-    """Persist failure state without changing the last successful timestamp."""
+    """Persist analysis failure state without changing its last-success timestamp.
+
+    The event service owns the commit, so the dataset status, audit event, and
+    notification are committed together. If that transaction fails, persist
+    the failure status in a fresh transaction as a best-effort fallback.
+    """
     try:
         db.rollback()
+    except Exception:
+        # The session may already be clean; the subsequent query will establish
+        # whether it can still be used.
+        pass
+
+    try:
         dataset = db.query(models.Dataset).filter(
             models.Dataset.id == dataset_id,
             models.Dataset.owner_user_id == user_id,
         ).first()
-        if dataset is not None:
-            dataset.status = "Analysis failed"
-            db.commit()
-            record_user_event(
-                db,
-                user_id=user_id,
-                dataset_id=dataset_id,
-                event_type="analysis",
-                outcome="failed",
-                title="Dataset analysis failed",
-                message=f"Analysis failed for {dataset.name}.",
-                details={"status": "failed"},
-            )
+        if dataset is None:
+            return
+
+        dataset.status = "Analysis failed"
+        record_user_event(
+            db,
+            user_id=user_id,
+            dataset_id=dataset_id,
+            event_type="analysis",
+            outcome="failed",
+            title="Dataset analysis failed",
+            message=f"Analysis failed for {dataset.name}.",
+            details={"status": "failed"},
+        )
     except Exception:
-        # Preserve the analysis error if recording status is itself unavailable.
         try:
             db.rollback()
         except Exception:
             pass
+
+        # Keep the failure state even when audit/notification persistence is
+        # unavailable. Roll back first so uncommitted event rows cannot leak
+        # into this status-only recovery transaction.
+        try:
+            dataset = db.query(models.Dataset).filter(
+                models.Dataset.id == dataset_id,
+                models.Dataset.owner_user_id == user_id,
+            ).first()
+            if dataset is not None:
+                dataset.status = "Analysis failed"
+                db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
 
 
 from fastapi import Form
@@ -328,18 +359,44 @@ def _delete_dataset_owned(dataset_id: str, db: Session, owner_user_id: str):
     # Findings and repair/quarantine history are retained as audit records.
     # The models do not define cascading deletion for these records, so do not
     # remove their dataset row and leave the records orphaned.
+    # Check all models that reference datasets to preserve referential integrity.
     has_findings = db.query(leakage_models.LeakageFinding.id).filter(
         leakage_models.LeakageFinding.dataset_id == dataset_id
     ).first()
     has_operations = db.query(models.RepairRecord.id).filter(
         models.RepairRecord.dataset_id == dataset_id
     ).first()
-    if has_findings or has_operations:
+    has_provenance = db.query(models.ProvenanceRecord.id).filter(
+        models.ProvenanceRecord.dataset_id == dataset_id
+    ).first()
+    has_distribution = db.query(models.DistributionComparison.id).filter(
+        (models.DistributionComparison.reference_dataset_id == dataset_id) |
+        (models.DistributionComparison.comparison_dataset_id == dataset_id)
+    ).first()
+    has_impact = db.query(models.ImpactMetric.id).filter(
+        models.ImpactMetric.dataset_id == dataset_id
+    ).first()
+    has_reports = db.query(models.ReportMetadata.id).filter(
+        models.ReportMetadata.dataset_id == dataset_id
+    ).first()
+    has_evaluations = db.query(models.ModelEvaluation.id).filter(
+        models.ModelEvaluation.dataset_id == dataset_id
+    ).first()
+    has_eval_comparisons = db.query(models.ModelEvaluationComparison.id).filter(
+        models.ModelEvaluationComparison.dataset_id == dataset_id
+    ).first()
+
+    if any([
+        has_findings, has_operations, has_provenance, has_distribution,
+        has_impact, has_reports, has_evaluations, has_eval_comparisons
+    ]):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "Dataset has persisted findings or repair/quarantine history; "
-                "deletion is blocked to preserve audit records and derived outputs"
+                "Dataset has persisted findings, repair/quarantine history, "
+                "provenance records, distribution comparisons, impact metrics, "
+                "reports, or model evaluations; deletion is blocked to preserve "
+                "audit records and derived outputs"
             ),
         )
 
@@ -383,6 +440,7 @@ def generate_dataset_split(
         test_ratio=request.test_ratio,
         random_seed=request.random_seed,
         db=db,
+        group_columns=request.group_columns,
     )
     record_user_event(
         db,
@@ -393,7 +451,8 @@ def generate_dataset_split(
         outcome="completed",
         title="Train/test split copy generated",
         message=(
-            f"A separate row-level split copy was generated for {dataset.name}; "
+            f"A separate {'group-aware' if result['group_aware'] else 'row-level'} "
+            f"split copy was generated for {dataset.name}; "
             "the registered original was not changed."
         ),
         details={
@@ -403,6 +462,11 @@ def generate_dataset_split(
             "algorithm": result["algorithm"],
             "split_column": result["split_column"],
             "split_row_counts": result["split_row_counts"],
+            "group_aware": result["group_aware"],
+            "group_columns": result["group_columns"],
+            "group_count": result["group_count"],
+            "test_group_count": result["test_group_count"],
+            "actual_test_row_ratio": result["actual_test_row_ratio"],
             "input_file_sha256": result["input_file_sha256"],
             "output_file_sha256": result["output_file_sha256"],
             "reused": result["reused"],
@@ -417,16 +481,18 @@ def generate_dataset_split(
 @router.post("/datasets/{dataset_id}/analyze/leakage", response_model=leakage.LeakageAnalysisResponse)
 def analyze_leakage(
     dataset_id: str,
-    entity_column: Optional[str] = None,
+    request: Optional[leakage.LeakageAnalysisRequest] = Body(default=None),
+    entity_column: Optional[str] = Query(default=None),
     entity_columns: Optional[List[str]] = Query(default=None),
+    duplicate_exclusion_columns: Optional[List[str]] = Query(default=None),
     contamination_key_columns: Optional[List[str]] = Query(default=None),
-    split_column: Optional[str] = None,
-    target_column: Optional[str] = None,
-    time_column: Optional[str] = None,
-    temporal_objective: Optional[Literal["future_prediction", "randomized_holdout"]] = None,
-    configuration_confirmed: bool = False,
-    split_strategy: Optional[Literal["existing", "generated", "none"]] = None,
-    split_operation_id: Optional[str] = None,
+    split_column: Optional[str] = Query(default=None),
+    target_column: Optional[str] = Query(default=None),
+    time_column: Optional[str] = Query(default=None),
+    temporal_objective: Optional[Literal["future_prediction", "randomized_holdout"]] = Query(default=None),
+    configuration_confirmed: Optional[bool] = Query(default=None),
+    split_strategy: Optional[Literal["existing", "generated", "none"]] = Query(default=None),
+    split_operation_id: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
@@ -454,6 +520,56 @@ def analyze_leakage(
         raise HTTPException(status_code=404, detail="Dataset not found")
 
     try:
+        # The UI sends the explicitly confirmed analysis configuration as JSON.
+        # Keep the legacy query contract for older clients, but reject
+        # contradictory mixed requests rather than silently choosing one.
+        query_values = {
+            "entity_column": entity_column,
+            "entity_columns": entity_columns,
+            "duplicate_exclusion_columns": duplicate_exclusion_columns,
+            "contamination_key_columns": contamination_key_columns,
+            "split_column": split_column,
+            "target_column": target_column,
+            "time_column": time_column,
+            "temporal_objective": temporal_objective,
+            "configuration_confirmed": configuration_confirmed,
+            "split_strategy": split_strategy,
+            "split_operation_id": split_operation_id,
+        }
+        query_values = {
+            key: value for key, value in query_values.items() if value is not None
+        }
+        body_values = request.model_dump(exclude_unset=True) if request else {}
+        conflicting_fields = sorted(
+            key
+            for key in body_values.keys() & query_values.keys()
+            if body_values[key] != query_values[key]
+        )
+        if conflicting_fields:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Conflicting analysis values were provided in the JSON body "
+                    "and query string for: " + ", ".join(conflicting_fields)
+                ),
+            )
+        analysis_values = {**query_values, **body_values}
+        entity_column = analysis_values.get("entity_column")
+        entity_columns = analysis_values.get("entity_columns")
+        duplicate_exclusion_columns = analysis_values.get(
+            "duplicate_exclusion_columns"
+        )
+        contamination_key_columns = analysis_values.get("contamination_key_columns")
+        split_column = analysis_values.get("split_column")
+        target_column = analysis_values.get("target_column")
+        time_column = analysis_values.get("time_column")
+        temporal_objective = analysis_values.get("temporal_objective")
+        configuration_confirmed = bool(
+            analysis_values.get("configuration_confirmed", False)
+        )
+        split_strategy = analysis_values.get("split_strategy")
+        split_operation_id = analysis_values.get("split_operation_id")
+
         if temporal_objective is not None and time_column is None:
             raise HTTPException(
                 status_code=422,
@@ -476,6 +592,26 @@ def analyze_leakage(
                 raise HTTPException(
                     status_code=422,
                     detail="contamination_key_columns must contain unique, non-empty names",
+                )
+        configured_duplicate_exclusions: list[str] = []
+        if duplicate_exclusion_columns is not None:
+            configured_duplicate_exclusions = [
+                column.strip()
+                for column in duplicate_exclusion_columns
+                if isinstance(column, str) and column.strip()
+            ]
+            if (
+                len(configured_duplicate_exclusions)
+                != len(duplicate_exclusion_columns)
+                or len(set(configured_duplicate_exclusions))
+                != len(configured_duplicate_exclusions)
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "duplicate_exclusion_columns must contain unique, "
+                        "non-empty names"
+                    ),
                 )
         if entity_column is not None and entity_columns is not None:
             raise HTTPException(
@@ -584,7 +720,9 @@ def analyze_leakage(
                 "split_operation_id": split_operation_id,
             }
             split_explanation = (
-                "Analysis uses a verified, separately stored, deterministic row-level split copy."
+                "Analysis uses a verified, separately stored, deterministic "
+                f"{'group-aware' if split_configuration.get('group_aware') else 'row-level'} "
+                "split copy."
             )
         else:
             if split_column or split_operation_id:
@@ -618,6 +756,20 @@ def analyze_leakage(
                     + ", ".join(invalid_contamination_keys)
                 ),
             )
+        invalid_duplicate_exclusions = [
+            column
+            for column in configured_duplicate_exclusions
+            if column not in analysis_frame.columns or column == effective_split_column
+        ]
+        if invalid_duplicate_exclusions:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Duplicate comparison exclusion columns must exist and cannot "
+                    "be the split column: "
+                    + ", ".join(invalid_duplicate_exclusions)
+                ),
+            )
         if target_column is not None and target_column not in analysis_frame.columns:
             raise HTTPException(
                 status_code=400,
@@ -641,6 +793,18 @@ def analyze_leakage(
                 ),
             )
 
+        temporal_evaluation = None
+        if (
+            time_column is not None
+            and effective_split_column is not None
+            and resolved_temporal_objective == "future_prediction"
+        ):
+            temporal_evaluation = evaluate_temporal_partitions(
+                analysis_frame,
+                time_column,
+                effective_split_column,
+            )
+
         # Entity and temporal checks are split-dependent. In explicit no-split
         # mode, keep independent checks running and disclose the skipped ones.
         if effective_split_column is None:
@@ -660,7 +824,10 @@ def analyze_leakage(
 
         # Reuse the selected frame so the detectors do not reread the entire
         # dataset separately. The source file remains untouched.
-        excluded = ["id", effective_split_column] if effective_split_column else None
+        excluded = [
+            *configured_duplicate_exclusions,
+            *([effective_split_column] if effective_split_column else []),
+        ] or None
         result = detect_exact_duplicates(
             dataset_id,
             db,
@@ -689,6 +856,7 @@ def analyze_leakage(
                     time_column,
                     effective_split_column,
                     analysis_frame=analysis_frame,
+                    temporal_analysis=temporal_evaluation,
                 )
             )
             result["findings"] = findings
@@ -733,9 +901,11 @@ def analyze_leakage(
                 }
                 dataset.class_count = int(len(counts))
             if effective_split_column is not None:
-                split_values = analysis_frame[effective_split_column].dropna()
-                split_values = split_values[split_values.astype(str).str.strip() != ""]
-                split_counts = split_values.astype(str).value_counts()
+                split_values = analysis_frame[effective_split_column].map(
+                    normalize_partition_label
+                )
+                split_values = split_values[split_values != ""]
+                split_counts = split_values.value_counts()
                 profile["split_column"] = effective_split_column
                 profile["split_row_counts"] = {
                     str(label): int(count) for label, count in split_counts.items()
@@ -755,6 +925,7 @@ def analyze_leakage(
                 else None
             ),
             "entity_columns": configured_entity_columns,
+            "duplicate_exclusion_columns": configured_duplicate_exclusions,
             "contamination_key_columns": configured_contamination_keys,
             "split_column": effective_split_column,
             "target_column": target_column,
@@ -796,9 +967,7 @@ def analyze_leakage(
         )
         invalid_timestamp_rows = (
             int(
-                pd.to_datetime(
-                    analysis_frame[time_column], errors="coerce", utc=True
-                ).isna().sum()
+                parse_datetime_series(analysis_frame[time_column]).isna().sum()
             )
             if time_column and time_column in analysis_frame.columns
             else 0
@@ -825,9 +994,37 @@ def analyze_leakage(
             else [
                 column
                 for column in analysis_frame.columns
-                if column != effective_split_column and column.lower() != "id"
+                if column != effective_split_column
             ]
         )
+        temporal_order_available = (
+            temporal_evaluation is not None
+            and temporal_evaluation["ordered_partitions"] is not None
+        )
+        unrecognized_temporal_partition_values = (
+            temporal_evaluation["unrecognized_partition_values"]
+            if temporal_evaluation is not None
+            else []
+        )
+        temporal_review_reasons = []
+        if invalid_timestamp_rows:
+            temporal_review_reasons.append(
+                f"{invalid_timestamp_rows} invalid or missing timestamp rows"
+            )
+        if missing_split_rows:
+            temporal_review_reasons.append(
+                f"{missing_split_rows} rows with missing split assignments"
+            )
+        if temporal_evaluation is not None and not temporal_order_available:
+            if unrecognized_temporal_partition_values:
+                temporal_review_reasons.append(
+                    "chronological roles are unknown for partition labels: "
+                    + ", ".join(unrecognized_temporal_partition_values)
+                )
+            else:
+                temporal_review_reasons.append(
+                    "a recognized training and testing partition pair is required"
+                )
         detector_applicability = {
             "entity_overlap": (
                 {
@@ -873,7 +1070,9 @@ def analyze_leakage(
                 {
                     "status": (
                         "review_required"
-                        if invalid_timestamp_rows or missing_split_rows
+                        if invalid_timestamp_rows
+                        or missing_split_rows
+                        or not temporal_order_available
                         else "evaluated"
                     ),
                     "time_column": time_column,
@@ -881,11 +1080,8 @@ def analyze_leakage(
                     "invalid_or_missing_timestamp_rows": invalid_timestamp_rows,
                     "missing_split_membership_rows": missing_split_rows,
                     "timestamp_timezone_normalization": "UTC",
-                    "reason": (
-                        "Invalid timestamps or missing split assignments were excluded from chronology checks."
-                        if invalid_timestamp_rows or missing_split_rows
-                        else None
-                    ),
+                    "unrecognized_partition_values": unrecognized_temporal_partition_values,
+                    "reason": "; ".join(temporal_review_reasons) or None,
                 }
                 if (
                     time_column

@@ -13,45 +13,61 @@ export const Breadcrumb: React.FC = () => {
       case 'datasets':
         return 'Datasets';
       case 'leakage-analysis':
-        return 'Leakage Analysis';
+        return 'Findings';
       case 'repair':
-        return 'Repair & Evaluation';
+        return 'Repair';
       case 'model-integrity':
-        return 'Model Integrity';
+        return 'Models';
       case 'inference-provenance':
-        return 'Inference Provenance';
+        return 'Predictions';
       case 'distribution-shift':
-        return 'Distribution Shift';
+        return 'Distribution shift';
       case 'impact-analysis':
-        return 'Impact Analysis';
+        return 'Impact analysis';
       case 'reports':
-        return 'Assurance Reports';
+        return 'Reports';
       case 'analysis':
-        return 'Analysis Execution';
+        return 'Leakage scan';
+      case 'analysis-setup':
+        return 'Scan setup';
+      case 'remediation':
+        return 'Repair';
+      case 'distribution-analysis':
+        return 'Partition comparison';
+      case 'model-evaluation':
+        return 'Model evaluation';
+      case 'account':
+        return 'Settings';
       default:
-        return part;
+        return /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(part) ? 'Details' : part.replaceAll('-', ' ');
     }
   };
 
   return (
-    <nav className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
-      <Link to="/dashboard" className="flex items-center gap-1 hover:text-slate-900 transition-colors">
-        <Home className="w-3.5 h-3.5 text-slate-400" />
-        <span>DLG-CV</span>
+    <nav aria-label="Breadcrumb" className="workspace-breadcrumb flex min-w-0 items-center gap-2 text-sm font-medium">
+      <Link to="/dashboard" aria-current={pathnames[0] === 'dashboard' ? 'page' : undefined} className="flex shrink-0 items-center gap-1.5 transition-colors">
+        <Home className="w-3.5 h-3.5" aria-hidden="true" />
+        <span>Overview</span>
       </Link>
 
-      {pathnames.map((value, index) => {
+      {pathnames[0] !== 'dashboard' && pathnames.map((value, index) => {
         const to = `/${pathnames.slice(0, index + 1).join('/')}`;
+        const routeRoot = `/${pathnames[0]}`;
+        const linkTo = ['/', '/dashboard', '/datasets', '/model-integrity', '/inference-provenance', '/model-evaluation', '/distribution-shift', '/distribution-analysis', '/impact-analysis', '/reports', '/account'].includes(to)
+          ? to
+          : routeRoot === '/analysis' || routeRoot === '/analysis-setup' || routeRoot === '/leakage-analysis' || routeRoot === '/repair' || routeRoot === '/remediation'
+            ? '/datasets'
+            : routeRoot;
         const isLast = index === pathnames.length - 1;
         const label = getBreadcrumbLabel(value);
 
         return (
           <React.Fragment key={to}>
-            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             {isLast ? (
-              <span className="text-slate-900 font-semibold truncate max-w-[200px]">{label}</span>
+              <span aria-current="page" className="font-semibold truncate" title={label}>{label}</span>
             ) : (
-              <Link to={to} className="hover:text-slate-900 transition-colors truncate max-w-[150px]">
+              <Link to={linkTo} className="hover:text-slate-900 transition-colors truncate max-w-[150px]">
                 {label}
               </Link>
             )}

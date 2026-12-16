@@ -14,6 +14,18 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, className = ''
   const sizeClasses = isSm ? 'text-[11px] px-2 py-0.5' : 'text-xs px-2.5 py-1';
   const iconSize = isSm ? 'w-3 h-3' : 'w-3.5 h-3.5';
 
+  if (s === 'open' || s === 'unresolved') {
+    return <span data-status="open" className={`finding-status-open inline-flex items-center gap-1.5 font-medium rounded-md bg-amber-50 text-amber-800 border border-amber-200 ${sizeClasses} ${className}`}>
+      <AlertTriangle className={`${iconSize} shrink-0 text-amber-600`} /><span>{displayStatus}</span>
+    </span>;
+  }
+
+  if (s === 'resolved') {
+    return <span data-status="resolved" className={`finding-status-resolved inline-flex items-center gap-1.5 font-medium rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 ${sizeClasses} ${className}`}>
+      <CheckCircle2 className={`${iconSize} shrink-0 text-emerald-600`} /><span>{displayStatus}</span>
+    </span>;
+  }
+
   if (s.includes('clean') || s === 'verified' || s === 'completed' || s === 'nominal' || s === 'accept') {
     return (
       <span className={`inline-flex items-center gap-1.5 font-medium rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 ${sizeClasses} ${className}`}>

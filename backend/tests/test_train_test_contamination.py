@@ -13,7 +13,9 @@ def test_exact_train_test_contamination_detected(client, test_db):
     # 4,A,10,test  # Exact duplicate of row 1 but in test split
     # 5,D,40,train
     df = pd.DataFrame({
-        'id': [1, 2, 3, 4, 5],
+        # The duplicated train/test record has identical full-row values,
+        # including its record identifier.
+        'id': [1, 2, 3, 1, 5],
         'feature1': ['A', 'B', 'C', 'A', 'D'],
         'feature2': [10, 20, 30, 10, 40],
         'split': ['train', 'train', 'test', 'test', 'train']
@@ -88,6 +90,44 @@ def test_exact_train_test_contamination_detected(client, test_db):
         assert db_finding.evidence == finding["evidence"]
     finally:
         db.close()
+
+
+def test_exact_row_contamination_does_not_ignore_arbitrary_distinct_record_keys(
+    client, test_db
+):
+    content = (
+        "record token,reading,partition label\n"
+        "row-a,stable,train\n"
+        "row-b,stable,test\n"
+        "row-c,other,train\n"
+        "row-d,different,test\n"
+    )
+    upload = client.post(
+        "/api/v1/datasets",
+        data={
+            "name": "distinct record keys",
+            "type": "tabular",
+            "format": "CSV",
+            "description": "Exact-row matching must not guess identifier columns",
+        },
+        files={"file": ("distinct-keys.csv", content.encode(), "text/csv")},
+    )
+    assert upload.status_code == status.HTTP_201_CREATED, upload.text
+    result = client.post(
+        f"/api/v1/datasets/{upload.json()['id']}/analyze/leakage",
+        json={
+            "split_strategy": "existing",
+            "split_column": "partition label",
+        },
+    )
+    assert result.status_code == status.HTTP_200_OK, result.text
+    response = result.json()
+    assert "train_test_contamination" not in {
+        finding["finding_type"] for finding in response["findings"]
+    }
+    assert response["detector_applicability"]["train_test_contamination"][
+        "matching_fields"
+    ] == ["record token", "reading"]
 
 
 def test_train_test_contamination_multiple_splits(client, test_db):
@@ -354,7 +394,15 @@ def test_train_test_contamination_with_entity_column(client, test_db):
 
     # Run leakage analysis with entity_column and split_column
     response = client.post(
-        f"/api/v1/datasets/{dataset_id}/analyze/leakage?entity_column=entity&split_column=split"
+        f"/api/v1/datasets/{dataset_id}/analyze/leakage",
+        params=[
+            ("entity_column", "entity"),
+            ("split_column", "split"),
+            ("duplicate_exclusion_columns", "id"),
+            ("contamination_key_columns", "entity"),
+            ("contamination_key_columns", "feature1"),
+            ("contamination_key_columns", "feature2"),
+        ],
     )
     assert response.status_code == status.HTTP_200_OK
     result = response.json()
@@ -376,7 +424,7 @@ def test_train_test_contamination_with_entity_column(client, test_db):
     assert set(finding["evidence"]["splits"]) == {"train", "test"}
     assert finding["evidence"]["row_indices"]["train"] == [0]
     assert finding["evidence"]["row_indices"]["test"] == [1]
-    assert finding["evidence"]["column_count"] == 4  # id, entity, feature1, feature2 (excluding split)
+    assert finding["evidence"]["column_count"] == 3
 
 
 def test_train_test_contamination_with_target_column(client, test_db):
@@ -410,7 +458,14 @@ def test_train_test_contamination_with_target_column(client, test_db):
 
     # Run leakage analysis with target_column and split_column
     response = client.post(
-        f"/api/v1/datasets/{dataset_id}/analyze/leakage?target_column=target&split_column=split"
+        f"/api/v1/datasets/{dataset_id}/analyze/leakage",
+        params=[
+            ("target_column", "target"),
+            ("split_column", "split"),
+            ("duplicate_exclusion_columns", "id"),
+            ("contamination_key_columns", "feature"),
+            ("contamination_key_columns", "target"),
+        ],
     )
     assert response.status_code == status.HTTP_200_OK
     result = response.json()
@@ -436,7 +491,7 @@ def test_train_test_contamination_with_target_column(client, test_db):
         for finding in contamination_findings
     }
     assert row_index_pairs == {((0,), (1,)), ((2,), (3,))}
-    assert all(f["evidence"]["column_count"] == 3 for f in contamination_findings)
+    assert all(f["evidence"]["column_count"] == 2 for f in contamination_findings)
 
 
 def test_train_test_contamination_with_time_column(client, test_db):
@@ -516,7 +571,18 @@ def test_train_test_contamination_all_columns(client, test_db):
 
     # Run leakage analysis with all columns
     response = client.post(
-        f"/api/v1/datasets/{dataset_id}/analyze/leakage?target_column=target&entity_column=entity&time_column=date&split_column=split"
+        f"/api/v1/datasets/{dataset_id}/analyze/leakage",
+        params=[
+            ("target_column", "target"),
+            ("entity_column", "entity"),
+            ("time_column", "date"),
+            ("split_column", "split"),
+            ("duplicate_exclusion_columns", "id"),
+            ("contamination_key_columns", "entity"),
+            ("contamination_key_columns", "date"),
+            ("contamination_key_columns", "feature"),
+            ("contamination_key_columns", "target"),
+        ],
     )
     assert response.status_code == status.HTTP_200_OK
     result = response.json()
@@ -547,7 +613,7 @@ def test_train_test_contamination_all_columns(client, test_db):
     assert train_indices_sets == {(0,), (2,)}
     assert test_indices_sets == {(1,), (3,)}
     # Check column count for one of the findings
-    assert contamination_findings[0]["evidence"]["column_count"] == 5
+    assert contamination_findings[0]["evidence"]["column_count"] == 4
 
 
 def test_train_test_contamination_repeated_analysis_idempotent(client, test_db):
@@ -576,14 +642,24 @@ def test_train_test_contamination_repeated_analysis_idempotent(client, test_db):
 
     # First analysis
     response1 = client.post(
-        f"/api/v1/datasets/{dataset_id}/analyze/leakage?split_column=split"
+        f"/api/v1/datasets/{dataset_id}/analyze/leakage",
+        params=[
+            ("split_column", "split"),
+            ("contamination_key_columns", "feature1"),
+            ("contamination_key_columns", "feature2"),
+        ],
     )
     assert response1.status_code == status.HTTP_200_OK
     result1 = response1.json()
 
     # Second analysis
     response2 = client.post(
-        f"/api/v1/datasets/{dataset_id}/analyze/leakage?split_column=split"
+        f"/api/v1/datasets/{dataset_id}/analyze/leakage",
+        params=[
+            ("split_column", "split"),
+            ("contamination_key_columns", "feature1"),
+            ("contamination_key_columns", "feature2"),
+        ],
     )
     assert response2.status_code == status.HTTP_200_OK
     result2 = response2.json()

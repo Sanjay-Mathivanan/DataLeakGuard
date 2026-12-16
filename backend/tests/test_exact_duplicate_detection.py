@@ -216,6 +216,64 @@ def test_different_column_values_not_duplicates(client, test_db):
 
     assert result["duplicate_group_count"] == 0
 
+
+def test_arbitrary_identifier_is_only_excluded_when_user_configures_it(client, test_db):
+    csv_content = (
+        "sample token,measurement,partition label\n"
+        "record-x,stable,train\n"
+        "record-y,stable,test\n"
+        "record-z,changed,train\n"
+    )
+    upload = client.post(
+        f"{API_V1_STR}/datasets",
+        data={
+            "name": "configured duplicate semantics",
+            "type": "tabular",
+            "format": "CSV",
+            "description": "Generic identifier exclusion regression",
+        },
+        files={"file": ("configured.csv", csv_content.encode(), "text/csv")},
+    )
+    assert upload.status_code == 201, upload.text
+    dataset_id = upload.json()["id"]
+
+    default_result = client.post(
+        f"{API_V1_STR}/datasets/{dataset_id}/analyze/leakage",
+        json={
+            "split_strategy": "existing",
+            "split_column": "partition label",
+        },
+    )
+    assert default_result.status_code == 200, default_result.text
+    assert not any(
+        finding["finding_type"] == "exact_duplicate"
+        for finding in default_result.json()["findings"]
+    )
+
+    configured_result = client.post(
+        f"{API_V1_STR}/datasets/{dataset_id}/analyze/leakage",
+        json={
+            "split_strategy": "existing",
+            "split_column": "partition label",
+            "duplicate_exclusion_columns": ["sample token"],
+        },
+    )
+    assert configured_result.status_code == 200, configured_result.text
+    duplicate_findings = [
+        finding
+        for finding in configured_result.json()["findings"]
+        if finding["finding_type"] == "exact_duplicate"
+    ]
+    assert len(duplicate_findings) == 1
+    assert duplicate_findings[0]["evidence"]["hash_excluded_columns"] == [
+        "sample token",
+        "partition label",
+    ]
+    assert configured_result.json()["analysis_configuration"][
+        "duplicate_exclusion_columns"
+    ] == ["sample token"]
+
+
 def test_deterministic_repeatability(client, test_db):
     csv_content = b"name,age\nAlice,30\nBob,25\nAlice,30\n"
     response = client.post(

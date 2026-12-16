@@ -266,7 +266,8 @@ export interface FindingCategorySummary {
 export interface AnalysisStage {
   id: number;
   name: string;
-  status: 'not_run' | 'needs_configuration' | 'running' | 'completed' | 'failed' | 'skipped';
+  status: 'not_run' | 'needs_configuration' | 'running' | 'completed' | 'review_required' | 'failed' | 'skipped';
+  findingType?: string;
   findingsCount?: number;
   description: string;
 }
@@ -300,6 +301,11 @@ export interface SplitGenerationOperation {
   algorithm: string;
   rowCount: number;
   splitRowCounts: Record<string, number>;
+  groupAware: boolean;
+  groupColumns: string[];
+  groupCount?: number | null;
+  testGroupCount?: number | null;
+  actualTestRowRatio?: number | null;
   inputFileSha256: string;
   outputFileSha256: string;
   outputFilename: string;
@@ -473,6 +479,7 @@ export interface RemediationPlanRecord {
   originalFileSha256: string | null;
   outputFileSha256: string | null;
   outputFilename: string | null;
+  sourceOperationId?: string | null;
   plan: RemediationPlanSummary;
   artifactHashes?: {
     dataset?: string;
@@ -547,7 +554,7 @@ export interface Model {
   id: string;
   name: string;
   version: string;
-  format: 'ONNX' | 'PyTorch' | 'TorchScript';
+  format: 'ONNX' | 'PyTorch' | 'TorchScript' | 'Unknown';
   sha256: string;
   status: VerificationState;
   lastVerified: string;
@@ -555,10 +562,12 @@ export interface Model {
   parameters: string;
   framework: string;
   uploadedAt: string;
-  referenceHash: string;
-  fingerprintMatch: boolean;
-  behaviorDriftScore: number; // 0 to 1
-  referenceBehaviors: { testInput: string; expectedOutput: string; actualOutput: string; match: boolean }[];
+  artifactIntegrity?: 'NOT_CHECKED' | 'PASS' | 'FAIL' | 'ERROR';
+  overall?: 'PARTIAL' | 'FAILED' | 'NOT_CONFIGURED' | 'ERROR';
+  referenceHash?: string;
+  fingerprintMatch?: boolean;
+  behaviorDriftScore?: number;
+  referenceBehaviors?: { testInput: string; expectedOutput: string; actualOutput: string; match: boolean }[];
 }
 
 export interface BoundingBox {
@@ -586,7 +595,7 @@ export interface InferenceRecord {
   nonce: string;
   sequenceNumber: number;
   digitalSignature: string;
-  verificationStatus: 'Verified' | 'Tampered' | 'Replay Detected' | 'Metadata persisted';
+  verificationStatus: 'VERIFIED' | 'TAMPERED' | 'REPLAY_DETECTED' | 'NOT_VERIFIED' | 'LEGACY_METADATA_ONLY' | 'SIGNED' | 'Metadata persisted' | 'Verified' | 'Tampered' | 'Replay Detected';
   prediction: InferencePrediction;
   inputMetadata: {
     filename: string;
@@ -595,14 +604,16 @@ export interface InferenceRecord {
     preprocessingConfig: string;
   };
   tamperedFields?: string[];
+  evidence?: Record<string, unknown>;
+  predictionOutput?: unknown;
 }
 
 export interface DistributionShift {
   id: string;
   referenceDatasetId: string;
   currentDatasetId: string;
-  overallShiftDetected: boolean;
-  shiftLevel: 'No Significant Shift' | 'Potential Shift' | 'Review Required';
+  overallShiftDetected: boolean | null;
+  shiftLevel: 'No Significant Shift' | 'Potential Shift' | 'Review Required' | 'Metrics recorded' | 'No metrics available';
   psiScore: number | null; // Mean of persisted numeric-column PSI values, if available
   wassersteinDistance: number | null;
   oodRate: number | null; // percentage
@@ -613,11 +624,13 @@ export interface DistributionShift {
   }[];
   featureShifts: {
     featureName: string;
-    driftScore: number;
-    metricKind: 'PSI' | 'Distribution delta';
-    threshold: number;
-    status: 'Nominal' | 'Shift Detected' | 'Requires Review';
+    driftScore: number | null;
+    metricKind: 'PSI' | 'Distribution delta' | 'Unavailable';
+    threshold: number | null;
+    status: 'Nominal' | 'Shift Detected' | 'Requires Review' | 'Recorded' | 'Unavailable' | 'Insufficient data';
+    reason?: string;
   }[];
+  provenance?: Record<string, unknown>;
 }
 
 export interface MetricComparison {
@@ -633,6 +646,28 @@ export interface ImpactAnalysis {
   modelName: string;
   taskType: string;
   metrics: MetricComparison[];
+  /** Raw values returned by the persisted impact-metrics API; no before/after inference. */
+  recordedMetrics?: Record<string, number>;
+  /** Versioned backend evidence is retained without rewriting dynamic detector/partition keys. */
+  analysis?: Record<string, unknown>;
+  modelEvaluationReferences?: {
+    status: 'available' | 'not_performed';
+    evaluations: Array<{
+      evaluationId: string;
+      modelArtifactId: string;
+      evidenceOrigin: string;
+      taskType?: string;
+      evaluatedSamples?: number;
+      metrics: Record<string, number>;
+    }>;
+    pairs: Array<{
+      baselineEvaluationId: string;
+      postRemediationEvaluationId: string;
+      compatibility: { status: 'COMPARABLE' | 'DESCRIPTIVE_ONLY'; reasons: string[] };
+      metricDifferences: Record<string, number> | null;
+      causalClaimSupported: false;
+    }>;
+  };
   evaluationInflationSummary: {
     accuracyDifference: number;
     f1Difference: number;
@@ -707,4 +742,90 @@ export interface Activity {
   timestamp: string;
   targetId?: string;
   severity?: SeverityLevel;
+}
+
+/** Model Evaluation Types (Phase 6) */
+
+export type EvaluationType = 'baseline' | 'post_remediation' | 'comparison';
+
+export type EvaluationStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export type ComparisonConclusion = 'improved' | 'degraded' | 'no_change' | 'inconclusive';
+
+export interface EvaluationMetrics {
+  accuracy?: number;
+  f1?: number;
+  precision?: number;
+  recall?: number;
+  rocAuc?: number;
+  confusionMatrix?: number[][];
+  perClassMetrics?: Record<string, { precision: number; recall: number; f1: number; support: number }>;
+  [key: string]: unknown;
+}
+
+export interface ModelEvaluation {
+  id: string;
+  modelArtifactId: string;
+  datasetId: string;
+  evaluationType: EvaluationType;
+  splitStrategy: string;
+  splitConfig: Record<string, unknown>;
+  targetColumn: string;
+  metrics: EvaluationMetrics;
+  rawPredictionsPath?: string;
+  status: EvaluationStatus;
+  createdAt: string;
+  completedAt?: string;
+  errorInfo?: {
+    error: string;
+    message: string;
+    requiresExternalExecution: boolean;
+  };
+}
+
+export interface ModelEvaluationComparison {
+  id: string;
+  baselineEvaluationId: string;
+  correctedEvaluationId: string;
+  datasetId: string;
+  comparison?: {
+    metricDeltas?: Record<string, number | null>;
+    percentageChanges?: Record<string, number | null>;
+    pValues?: Record<string, number>;
+    significance?: Record<string, boolean>;
+    baselineMetrics?: EvaluationMetrics;
+    correctedMetrics?: EvaluationMetrics;
+    confusionMatrixComparison?: {
+      delta: number[][];
+      baselineShape: number[];
+    } | { error: string };
+    percentagePointDifferences?: Record<string, number | null>;
+    metricDirections?: Record<string, 'higher_is_better' | 'lower_is_better'>;
+    taskType?: string;
+    compatibility?: {
+      status: 'COMPARABLE' | 'DESCRIPTIVE_ONLY' | 'MATCHED_COMPARISON_UNAVAILABLE';
+      reasons: string[];
+      warnings?: string[];
+      verifiedConditions?: string[];
+      failedConditions?: string[];
+      populationRelationship?: string;
+      causalClaimSupported?: false;
+    };
+    comparisonMode?: string;
+    matchedRecordComparison?: Record<string, unknown>;
+    metricPerformance?: Record<string, unknown>;
+    performanceAssessment?: string;
+  };
+  conclusion: ComparisonConclusion;
+  createdAt: string;
+}
+
+export interface ModelEvaluationCreateRequest {
+  modelArtifactId: string;
+  datasetId: string;
+  evaluationType: EvaluationType;
+  splitStrategy: string;
+  splitConfig: Record<string, unknown>;
+  targetColumn: string;
+  configurationConfirmed: boolean;
 }

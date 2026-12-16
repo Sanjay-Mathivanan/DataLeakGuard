@@ -35,6 +35,12 @@ def combined_dataset(client, test_db, tmp_path, monkeypatch):
     processed_dir.mkdir()
     monkeypatch.setattr(repair_service, "ORIGINAL_DIR", original_dir)
     monkeypatch.setattr(repair_service, "PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr("app.services.remediation_service.PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr("app.services.workflow_service.PROCESSED_DIR", processed_dir)
+    monkeypatch.setattr(
+        "app.core.dataset_service.get_file_path",
+        lambda filename: original_dir / filename,
+    )
     monkeypatch.setattr("app.api.v1.repairs.PROCESSED_DIR", processed_dir)
     monkeypatch.setattr(
         "app.services.repair_quarantine_utils.ORIGINAL_DIR",
@@ -105,6 +111,8 @@ def generate(client, dataset_id, finding_ids):
         return preview_response
     preview_data = preview_response.json()
     token = preview_data.get("preview_token")
+    print(f"Preview token: {token}")
+    print(f"Preview data: {preview_data}")
     if not token:
         return preview_response
     return client.post(
@@ -189,6 +197,8 @@ def test_combined_repair_write_failure_leaves_no_partial_output_or_operation(
         combined_dataset["dataset_id"],
         combined_dataset["finding_ids"],
     )
+    print(f"Response status: {response.status_code}")
+    print(f"Response body: {response.text}")
     assert response.status_code == 500
     assert combined_dataset["original"].read_bytes() == original_before
     assert list(combined_dataset["processed_dir"].iterdir()) == []
@@ -252,7 +262,13 @@ def test_combined_repair_applies_two_findings_once_and_is_idempotent(combined_da
         "duplicate_rows_removed": 2,
     }
     assert metadata["evidence_reference_finding_ids"] == sorted(finding_ids)
-    assert len(metadata["preview_token"]) == 64
+    # preview_token is now composite: hash|timestamp
+    token_parts = metadata["preview_token"].split("|")
+    assert len(token_parts) == 2
+    assert len(token_parts[0]) == 64  # hash part
+    # timestamp part should be valid ISO format
+    from datetime import datetime
+    datetime.fromisoformat(token_parts[1])
     assert metadata["affected_row_indices_preview"] == [2, 4]
     assert metadata["affected_row_indices_count"] == 2
     assert metadata["affected_row_indices_truncated"] is False
@@ -264,7 +280,20 @@ def test_combined_repair_applies_two_findings_once_and_is_idempotent(combined_da
     assert output_path.read_text(encoding="utf-8") == EXPECTED_CSV
     assert result["output_file_sha256"] == hashlib.sha256(output_path.read_bytes()).hexdigest()
     assert original_path.read_bytes() == original_bytes
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    identity_ref = metadata["record_identity_evidence"]
+    assert identity_ref["status"] == "verified"
+    assert {
+        path.name for path in combined_dataset["processed_dir"].iterdir()
+    } == {result["output_filename"], identity_ref["filename"]}
+    impact = client.get(
+        f"/api/v1/impact-metrics/{dataset_id}",
+        params={"repair_operation_id": result["id"]},
+    )
+    assert impact.status_code == 200, impact.text
+    row_impact = impact.json()["analysis"]["rows"]
+    assert row_impact["unique_affected"]["value"] == 2
+    assert row_impact["removed_count"]["value"] == 2
+    assert row_impact["verified_retained_count"]["value"] == 3
 
     repeated = client.post(
         f"/api/v1/datasets/{dataset_id}/repairs/combined",
@@ -276,7 +305,9 @@ def test_combined_repair_applies_two_findings_once_and_is_idempotent(combined_da
     )
     assert repeated.status_code == 201
     assert repeated.json() == result
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    assert {
+        path.name for path in combined_dataset["processed_dir"].iterdir()
+    } == {result["output_filename"], identity_ref["filename"]}
 
     history = client.get(f"/api/v1/datasets/{dataset_id}/repairs")
     assert history.status_code == 200
@@ -418,7 +449,10 @@ def test_combined_repair_matches_split_analysis_duplicate_evidence(
 
     analysis = client.post(
         f"/api/v1/datasets/{dataset_id}/analyze/leakage",
-        params={"split_column": "split"},
+        params={
+            "split_column": "split",
+            "duplicate_exclusion_columns": ["id"],
+        },
     )
     assert analysis.status_code == 200, analysis.text
     exact_findings = [
@@ -436,7 +470,10 @@ def test_combined_repair_matches_split_analysis_duplicate_evidence(
     # findings while retaining their hash configuration.
     repeated_analysis = client.post(
         f"/api/v1/datasets/{dataset_id}/analyze/leakage",
-        params={"split_column": "split"},
+        params={
+            "split_column": "split",
+            "duplicate_exclusion_columns": ["id"],
+        },
     )
     assert repeated_analysis.status_code == 200, repeated_analysis.text
     repeated_exact_findings = [
@@ -602,7 +639,7 @@ def test_combined_repair_skips_resolved_and_stale_findings(combined_dataset):
         "duplicate-e002",
         "stale-duplicate",
     }
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    assert len(list(combined_dataset["processed_dir"].iterdir())) == 2
 
     all_skipped = generate(
         combined_dataset["client"],
@@ -615,7 +652,7 @@ def test_combined_repair_skips_resolved_and_stale_findings(combined_dataset):
         "finding_id": "duplicate-e002",
         "reason": "Finding status is 'resolved', not 'open'.",
     }]
-    assert len(list(combined_dataset["processed_dir"].iterdir())) == 1
+    assert len(list(combined_dataset["processed_dir"].iterdir())) == 2
 
 
 def test_combined_repair_skips_finding_already_repaired_individually(combined_dataset):

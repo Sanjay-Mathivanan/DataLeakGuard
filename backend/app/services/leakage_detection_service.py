@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import re
+from decimal import Decimal, InvalidOperation
 import pandas as pd
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
@@ -8,6 +10,268 @@ from typing import Optional, List
 from app.db import models, leakage_models
 from app.utils.file_storage import ORIGINAL_DIR
 from app.utils.row_hashing import hash_row
+from app.services.partition_utils import normalize_partition_label
+from app.services.temporal_analysis_service import evaluate_temporal_partitions
+
+
+_NEAR_EXACT_TARGET_MATCH_RATE = 0.98
+_NEAR_EXACT_TARGET_MIN_ROWS = 20
+_NUMERIC_TEXT_PATTERN = re.compile(
+    r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
+)
+
+
+def _canonical_target_value(value: object) -> str | None:
+    """Compare numeric copies consistently while preserving categorical text."""
+    if value is None:
+        return None
+    try:
+        if bool(pd.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    if not text:
+        return None
+    if _NUMERIC_TEXT_PATTERN.fullmatch(text):
+        # Preserve zero-padded categorical tokens (for example, "001").
+        unsigned = text.lstrip("+-")
+        integer_part = re.split(r"[.eE]", unsigned, maxsplit=1)[0]
+        if len(integer_part) > 1 and integer_part.startswith("0"):
+            return f"text:{text}"
+        try:
+            number = Decimal(text)
+        except InvalidOperation:
+            number = None
+        if number is not None and number.is_finite():
+            return f"number:{format(number.normalize(), 'f')}"
+    return f"text:{text}"
+
+
+def analyze_target_leakage_features(
+    frame: pd.DataFrame,
+    target_column: str,
+) -> dict:
+    """Return reusable target/feature evidence without persisting findings."""
+    if target_column not in frame.columns:
+        raise ValueError(f"Target column '{target_column}' is not present")
+
+    target_raw = frame[target_column]
+    target_strings = target_raw.astype("string").str.strip()
+    target_valid = target_raw.notna() & target_strings.ne("").fillna(False)
+    target_canonical = target_raw.map(_canonical_target_value)
+    missing_target_rows = int((~target_valid).sum())
+    candidates: list[dict] = []
+    source_position_by_index = {
+        index: position for position, index in enumerate(frame.index)
+    }
+
+    for column in frame.columns:
+        if column == target_column:
+            continue
+        feature_raw = frame[column]
+        feature_strings = feature_raw.astype("string").str.strip()
+        valid_pairs = (
+            feature_raw.notna()
+            & feature_strings.ne("").fillna(False)
+            & target_valid
+        )
+        if not bool(valid_pairs.any()):
+            continue
+
+        feature_values = feature_strings[valid_pairs]
+        target_values = target_strings[valid_pairs]
+        feature_canonical = feature_raw[valid_pairs].map(_canonical_target_value)
+        target_canonical_values = target_canonical[valid_pairs]
+        rows_evaluated = int(valid_pairs.sum())
+        matching_positions = [
+            index
+            for index, feature_value, target_value in zip(
+                feature_values.index,
+                feature_canonical.tolist(),
+                target_canonical_values.tolist(),
+            )
+            if feature_value is not None and feature_value == target_value
+        ]
+        matching_count = len(matching_positions)
+
+        # Test exact copies before cardinality checks so constant targets and
+        # exact regression copies are not silently excluded.
+        if rows_evaluated >= 2 and matching_count == rows_evaluated:
+            candidates.append(
+                {
+                    "severity": "high",
+                    "description": (
+                        f"Feature column '{column}' exactly duplicates the target "
+                        f"column '{target_column}'."
+                    ),
+                    "evidence": {
+                        "target_column": target_column,
+                        "feature_column": column,
+                        "detection": "exact_target_duplicate",
+                        "classification": "confirmed_exact_copy",
+                        "evidence_strength": "confirmed",
+                        "reason": (
+                            "Every valid feature value exactly matches its target value."
+                        ),
+                        "matching_rows": matching_count,
+                        "total_valid_rows": rows_evaluated,
+                    },
+                }
+            )
+            continue
+
+        match_rate = matching_count / rows_evaluated if rows_evaluated else 0.0
+        if (
+            rows_evaluated >= _NEAR_EXACT_TARGET_MIN_ROWS
+            and match_rate >= _NEAR_EXACT_TARGET_MATCH_RATE
+            and feature_values.nunique() > 1
+            and target_values.nunique() > 1
+        ):
+            mismatch_positions = [
+                source_position_by_index[index]
+                for index, feature_value, target_value in zip(
+                    feature_values.index,
+                    feature_canonical.tolist(),
+                    target_canonical_values.tolist(),
+                )
+                if feature_value is None or feature_value != target_value
+            ]
+            candidates.append(
+                {
+                    "severity": "medium",
+                    "description": (
+                        f"Feature column '{column}' matches target '{target_column}' "
+                        "on nearly all comparable rows; confirm its provenance "
+                        "before using or excluding it."
+                    ),
+                    "evidence": {
+                        "target_column": target_column,
+                        "feature_column": column,
+                        "detection": "near_exact_target_copy",
+                        "classification": "suspected_near_exact_copy",
+                        "evidence_strength": "suspected",
+                        "reason": (
+                            "A high per-row value agreement is evidence of a possible "
+                            "target copy, but the observed mismatches prevent an exact-copy claim."
+                        ),
+                        "matching_rows": matching_count,
+                        "total_valid_rows": rows_evaluated,
+                        "match_rate": match_rate,
+                        "mismatch_row_indices": mismatch_positions,
+                    },
+                }
+            )
+            continue
+
+        if feature_values.nunique() <= 1 or target_values.nunique() <= 1:
+            continue
+
+        mapping: dict[str, str] = {}
+        consistent = True
+        for feature_value, target_value in zip(
+            feature_values.tolist(), target_values.tolist()
+        ):
+            feature_key = str(feature_value)
+            target_value_string = str(target_value)
+            if (
+                feature_key in mapping
+                and mapping[feature_key] != target_value_string
+            ):
+                consistent = False
+                break
+            mapping[feature_key] = target_value_string
+        if not consistent or len(mapping) < 2:
+            continue
+
+        unique_feature_values = set(mapping)
+        unique_target_values = set(mapping.values())
+        if len(unique_target_values) < 2:
+            continue
+        feature_cardinality_ratio = (
+            len(unique_feature_values) / max(1, len(feature_values))
+        )
+        # High-cardinality one-way associations often identify rows rather
+        # than reveal a reusable target mapping.
+        if (
+            len(unique_feature_values) >= 5
+            and len(unique_feature_values) > len(unique_target_values)
+            and feature_cardinality_ratio >= 0.8
+        ):
+            continue
+
+        reverse_mapping: dict[str, str] = {}
+        bijective = True
+        for feature_value, target_value in mapping.items():
+            if (
+                target_value in reverse_mapping
+                and reverse_mapping[target_value] != feature_value
+            ):
+                bijective = False
+                break
+            reverse_mapping[target_value] = feature_value
+        reversible = (
+            bijective and len(unique_feature_values) == len(unique_target_values)
+        )
+        mapping_digest = hashlib.sha256(
+            json.dumps(
+                sorted(mapping.items()),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        evidence = {
+            "target_column": target_column,
+            "feature_column": column,
+            "detection": "deterministic_feature_target_mapping",
+            "classification": (
+                "confirmed_reversible_encoding"
+                if reversible
+                else "suspected_deterministic_association"
+            ),
+            "evidence_strength": "confirmed" if reversible else "suspected",
+            "reason": (
+                "Each feature value maps consistently and bijectively to one target value."
+                if reversible
+                else (
+                    "Feature values map consistently to target values, but the mapping "
+                    "is not one-to-one. Review data provenance and prediction-time "
+                    "availability before treating it as leakage."
+                )
+            ),
+            "unique_feature_values": len(unique_feature_values),
+            "feature_cardinality_ratio": feature_cardinality_ratio,
+            "unique_target_values": len(unique_target_values),
+            "rows_evaluated": rows_evaluated,
+            "mapping_digest": mapping_digest,
+        }
+        if len(mapping) <= 100:
+            evidence["mapping"] = dict(mapping)
+        else:
+            evidence["mapping_sample"] = dict(sorted(mapping.items())[:20])
+        description = (
+            f"Feature column '{column}' is a reversible encoding of target "
+            f"'{target_column}'."
+            if reversible
+            else (
+                f"Feature column '{column}' has a deterministic association with "
+                f"target '{target_column}'; review its provenance and availability "
+                "at prediction time."
+            )
+        )
+        candidates.append(
+            {
+                "severity": "high" if reversible else "medium",
+                "description": description,
+                "evidence": evidence,
+            }
+        )
+
+    return {
+        "candidates": candidates,
+        "missing_target_rows": missing_target_rows,
+        "valid_target_rows": int(target_valid.sum()),
+    }
 
 
 def _load_analysis_frame(
@@ -234,7 +498,7 @@ def detect_entity_overlap(
     # Normalize entity values: strip whitespace, treat null/empty as missing
     entity_series = df[entity_column].astype(str).str.strip()
     # Normalize split values: strip whitespace, lowercase, treat null/empty as missing
-    split_series = df[split_column].astype(str).str.strip().str.lower()
+    split_series = df[split_column].map(normalize_partition_label)
 
     # Mask for non-empty entity values and non-empty split values
     non_empty_entity_mask = df[entity_column].notna() & (entity_series != '')
@@ -295,8 +559,7 @@ def detect_entity_overlap(
             ).first()
 
             if existing:
-                # Update created_at to now (refresh)
-                existing.created_at = pd.Timestamp.utcnow()
+                # Per requirements: preserve original created_at, do not refresh
                 db.add(existing)
                 # Building finding dict from existing finding
                 finding_dict = {
@@ -399,7 +662,9 @@ def detect_composite_entity_overlap(
         if partition is None:
             missing_split_rows += 1
             continue
-        groups.setdefault(components, {}).setdefault(partition.casefold(), []).append(position)
+        groups.setdefault(components, {}).setdefault(
+            normalize_partition_label(partition), []
+        ).append(position)
 
     findings: list[leakage_models.LeakageFinding] = []
     returned: list[dict] = []
@@ -429,7 +694,7 @@ def detect_composite_entity_overlap(
             .first()
         )
         if existing:
-            existing.created_at = pd.Timestamp.utcnow()
+            # Per requirements: preserve original created_at, do not refresh
             db.add(existing)
             finding = existing
         else:
@@ -481,118 +746,31 @@ def detect_target_leakage(
     target_column: str,
     analysis_frame: Optional[pd.DataFrame] = None,
 ) -> list:
-    """
-    Detect target leakage in a dataset's stored file.
-    Returns a list of finding dicts to be added to the analysis findings.
-    """
-    # Get dataset
+    """Persist exact, near-exact, and deterministic target-feature evidence."""
     dataset = db.query(models.Dataset).filter(models.Dataset.id == dataset_id).first()
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
     df = _load_analysis_frame(dataset, analysis_frame)
-
-    # Check that target_column exists
     if target_column not in df.columns:
         raise HTTPException(
             status_code=400,
-            detail=f"Target column '{target_column}' not found in dataset columns"
+            detail=f"Target column '{target_column}' not found in dataset columns",
         )
 
-    # Normalize valid target values while checking nulls before string conversion.
-    # Converting nulls first would turn them into strings such as "nan".
-    target_series = df[target_column].astype("string").str.strip()
-    non_empty_target_mask = (
-        df[target_column].notna() & target_series.ne("").fillna(False)
-    )
-    df_filtered = df[non_empty_target_mask].copy()
-    target_series_filtered = target_series[non_empty_target_mask]
-
-    # Check if we have any valid targets remaining
-    if len(df_filtered) == 0:
-        return []
-
-    # List to hold findings (ORM objects) that we will commit and then convert to dicts
+    analysis = analyze_target_leakage_features(df, target_column)
     findings_to_commit = []
-    # List to hold finding dicts for existing findings (which already have IDs)
     findings_to_return = []
-
-    # For each non-target column
-    for column in df_filtered.columns:
-        if column == target_column:
-            continue  # Skip the target column itself
-
-        # Exclude null and whitespace-only feature values before constructing
-        # mappings. Keep nonblank feature values unchanged for the evidence.
-        raw_feature_series = df_filtered[column]
-        feature_value_strings = raw_feature_series.astype("string")
-        valid_feature_mask = (
-            raw_feature_series.notna()
-            & feature_value_strings.str.strip().ne("").fillna(False)
-        )
-        feature_series = raw_feature_series[valid_feature_mask]
-        feature_target_series = target_series_filtered[valid_feature_mask]
-
-        # Check if feature column has sufficient variation
-        # Skip columns where all values are the same (likely ID columns)
-        if feature_series.nunique() <= 1:
-            continue
-
-        # Check if target column has sufficient variation
-        if feature_target_series.nunique() <= 1:
-            continue
-
-        # Build mapping from feature values to target values
-        mapping = {}
-        is_exact_duplicate = True
-        is_deterministic_mapping = True
-        conflicting_mappings = {}
-
-        # Iterate through rows with valid feature/target pairs to build mapping
-        for feature_val, target_val in zip(feature_series, feature_target_series):
-            if feature_val in mapping:
-                # Check for consistency
-                if mapping[feature_val] != target_val:
-                    is_exact_duplicate = False
-                    is_deterministic_mapping = False
-                    if feature_val not in conflicting_mappings:
-                        conflicting_mappings[feature_val] = [mapping[feature_val]]
-                    conflicting_mappings[feature_val].append(target_val)
-            else:
-                mapping[feature_val] = target_val
-
-        # Check for exact target duplication: feature column values identical to target column values
-        # Compare the actual values directly, not the mapping
-        feature_values = feature_series.tolist()
-        target_values = feature_target_series.tolist()
-
-        # Check if feature column exactly matches target column
-        if feature_values == target_values and len(feature_values) > 0:
-            # Build evidence for exact target duplication
-            evidence = {
-                "target_column": target_column,
-                "feature_column": column,
-                "detection": "exact_target_duplicate",
-                "classification": "confirmed_exact_copy",
-                "evidence_strength": "confirmed",
-                "reason": "Every valid feature value exactly matches its target value.",
-                "matching_rows": len(feature_series),
-                "total_valid_rows": len(feature_series)
-            }
-
-            # Check if a finding with this evidence already exists
-            existing = db.query(leakage_models.LeakageFinding).filter(
-                leakage_models.LeakageFinding.dataset_id == dataset_id,
-                leakage_models.LeakageFinding.finding_type == "target_leakage",
-                leakage_models.LeakageFinding.evidence == evidence
-            ).first()
-
-            if existing:
-                # Update created_at to now (refresh)
-                existing.created_at = pd.Timestamp.utcnow()
-                db.add(existing)
-                # Build finding dict from existing finding
-                finding_dict = {
+    for candidate in analysis["candidates"]:
+        evidence = candidate["evidence"]
+        existing = db.query(leakage_models.LeakageFinding).filter(
+            leakage_models.LeakageFinding.dataset_id == dataset_id,
+            leakage_models.LeakageFinding.finding_type == "target_leakage",
+            leakage_models.LeakageFinding.evidence == evidence,
+        ).first()
+        if existing is not None:
+            findings_to_return.append(
+                {
                     "id": str(existing.id),
                     "dataset_id": str(existing.dataset_id),
                     "finding_type": existing.finding_type,
@@ -600,185 +778,41 @@ def detect_target_leakage(
                     "status": existing.status,
                     "description": existing.description,
                     "evidence": existing.evidence,
-                    "created_at": existing.created_at.isoformat() if existing.created_at else None
+                    "created_at": existing.created_at.isoformat()
+                    if existing.created_at
+                    else None,
                 }
-                findings_to_return.append(finding_dict)
-            else:
-                # Create new finding
-                description = f"Feature column '{column}' exactly duplicates the target column '{target_column}'."
-                finding = leakage_models.LeakageFinding(
-                    dataset_id=dataset_id,
-                    finding_type="target_leakage",
-                    severity="high",
-                    status="open",
-                    description=description,
-                    evidence=evidence
-                )
-                db.add(finding)
-                findings_to_commit.append(finding)
+            )
+            continue
 
-            # Reset flags to prevent fall-through to deterministic mapping check
-            is_exact_duplicate = False
-            is_deterministic_mapping = False
-            conflicting_mappings = {}
+        finding = leakage_models.LeakageFinding(
+            dataset_id=dataset_id,
+            finding_type="target_leakage",
+            severity=candidate["severity"],
+            status="open",
+            description=candidate["description"],
+            evidence=evidence,
+        )
+        db.add(finding)
+        findings_to_commit.append(finding)
 
-        # Check for deterministic feature -> target mapping
-        elif is_deterministic_mapping and len(mapping) > 0 and len(conflicting_mappings) == 0:
-            # Each feature value maps to exactly one target value
-            # But different feature values can map to different target values
-            unique_feature_values = set(mapping.keys())
-            unique_target_values = set(mapping.values())
-
-            # Apply conservative evidence requirements:
-            # - Feature must have at least 2 distinct non-null values
-            # - Target must have at least 2 distinct non-null values
-            # - Every valid feature value must map consistently to one target
-            # - At least 2 distinct target groups must be represented
-            # - Target column itself is never flagged
-            if (len(unique_feature_values) >= 2 and
-                len(unique_target_values) >= 2):
-                feature_cardinality_ratio = (
-                    len(unique_feature_values) / max(1, len(feature_series))
-                )
-                # Very high-cardinality features often behave like record or
-                # entity identifiers. Their one-way association is not enough
-                # evidence to label them target leakage. Exact copies are
-                # checked above; low-cardinality reversible encodings remain
-                # eligible for the deterministic-mapping check.
-                if (
-                    len(unique_feature_values) >= 5
-                    and len(unique_feature_values) > len(unique_target_values)
-                    and feature_cardinality_ratio >= 0.8
-                ):
-                    continue
-
-                # A mapping is a confirmed reversible encoding only when it
-                # is bijective. A one-way deterministic relationship remains
-                # a suspected signal because it may be legitimate or may not
-                # be available at prediction time.
-                reverse_mapping = {}
-                bijective = True
-                for feature_value, target_value in mapping.items():
-                    if (
-                        target_value in reverse_mapping
-                        and reverse_mapping[target_value] != feature_value
-                    ):
-                        bijective = False
-                        break
-                    reverse_mapping[target_value] = feature_value
-                reversible = (
-                    bijective
-                    and len(unique_feature_values) == len(unique_target_values)
-                )
-                string_mapping = {
-                    str(feature_value): str(target_value)
-                    for feature_value, target_value in mapping.items()
-                }
-                mapping_digest = hashlib.sha256(
-                    json.dumps(
-                        sorted(string_mapping.items()),
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                ).hexdigest()
-
-                evidence = {
-                    "target_column": target_column,
-                    "feature_column": column,
-                    "detection": "deterministic_feature_target_mapping",
-                    "classification": (
-                        "confirmed_reversible_encoding"
-                        if reversible
-                        else "suspected_deterministic_association"
-                    ),
-                    "evidence_strength": "confirmed" if reversible else "suspected",
-                    "reason": (
-                        "Each feature value maps consistently and bijectively to one target value."
-                        if reversible
-                        else (
-                            "Feature values map consistently to target values, but the mapping "
-                            "is not one-to-one. Review data provenance and prediction-time "
-                            "availability before treating it as leakage."
-                        )
-                    ),
-                    "unique_feature_values": len(unique_feature_values),
-                    "feature_cardinality_ratio": feature_cardinality_ratio,
-                    "unique_target_values": len(unique_target_values),
-                    "rows_evaluated": int(len(feature_series)),
-                    "mapping_digest": mapping_digest,
-                }
-                if len(string_mapping) <= 100:
-                    evidence["mapping"] = string_mapping
-                else:
-                    evidence["mapping_sample"] = dict(
-                        sorted(string_mapping.items())[:20]
-                    )
-
-                # Check if a finding with this evidence already exists
-                existing = db.query(leakage_models.LeakageFinding).filter(
-                    leakage_models.LeakageFinding.dataset_id == dataset_id,
-                    leakage_models.LeakageFinding.finding_type == "target_leakage",
-                    leakage_models.LeakageFinding.evidence == evidence
-                ).first()
-
-                if existing:
-                    # Update created_at to now (refresh)
-                    existing.created_at = pd.Timestamp.utcnow()
-                    db.add(existing)
-                    # Build finding dict from existing finding
-                    finding_dict = {
-                        "id": str(existing.id),
-                        "dataset_id": str(existing.dataset_id),
-                        "finding_type": existing.finding_type,
-                        "severity": existing.severity,
-                        "status": existing.status,
-                        "description": existing.description,
-                        "evidence": existing.evidence,
-                        "created_at": existing.created_at.isoformat() if existing.created_at else None
-                    }
-                    findings_to_return.append(finding_dict)
-                else:
-                    # Create new finding
-                    description = (
-                        f"Feature column '{column}' is a reversible encoding of target "
-                        f"'{target_column}'."
-                        if reversible
-                        else (
-                            f"Feature column '{column}' has a deterministic association with "
-                            f"target '{target_column}'; review its provenance and availability "
-                            "at prediction time."
-                        )
-                    )
-                    finding = leakage_models.LeakageFinding(
-                        dataset_id=dataset_id,
-                        finding_type="target_leakage",
-                        severity="high" if reversible else "medium",
-                        status="open",
-                        description=description,
-                        evidence=evidence
-                    )
-                    db.add(finding)
-                    findings_to_commit.append(finding)
-
-    # Commit the new findings
     db.commit()
-
-    # Refresh the new findings to get IDs and other generated values
     for finding in findings_to_commit:
         db.refresh(finding)
-        # Build finding dict from new finding
-        finding_dict = {
-            "id": str(finding.id),
-            "dataset_id": str(finding.dataset_id),
-            "finding_type": finding.finding_type,
-            "severity": finding.severity,
-            "status": finding.status,
-            "description": finding.description,
-            "evidence": finding.evidence,
-            "created_at": finding.created_at.isoformat() if finding.created_at else None
-        }
-        findings_to_return.append(finding_dict)
-
+        findings_to_return.append(
+            {
+                "id": str(finding.id),
+                "dataset_id": str(finding.dataset_id),
+                "finding_type": finding.finding_type,
+                "severity": finding.severity,
+                "status": finding.status,
+                "description": finding.description,
+                "evidence": finding.evidence,
+                "created_at": finding.created_at.isoformat()
+                if finding.created_at
+                else None,
+            }
+        )
     return findings_to_return
 
 
@@ -788,203 +822,120 @@ def detect_temporal_leakage(
     time_column: str,
     split_column: str,
     analysis_frame: Optional[pd.DataFrame] = None,
+    temporal_analysis: Optional[dict] = None,
 ) -> list:
-    """
-    Detect temporal leakage in a dataset's stored file.
-    Returns a list of finding dicts to be added to the analysis findings.
-    """
-    # Get dataset
+    """Detect chronological overlap using the same UTC parser as profiling."""
     dataset = db.query(models.Dataset).filter(models.Dataset.id == dataset_id).first()
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
     df = _load_analysis_frame(dataset, analysis_frame)
-
-    # Check that time_column and split_column exist
     if time_column not in df.columns:
         raise HTTPException(
             status_code=400,
-            detail=f"Time column '{time_column}' not found in dataset columns"
+            detail=f"Time column '{time_column}' not found in dataset columns",
         )
     if split_column not in df.columns:
         raise HTTPException(
             status_code=400,
-            detail=f"Split column '{split_column}' not found in dataset columns"
+            detail=f"Split column '{split_column}' not found in dataset columns",
         )
 
-    # Normalize time values: parse as datetime, handle invalid values
-    try:
-        # Normalize offsets to UTC before comparison. Converting back to
-        # timezone-naive UTC keeps the historical evidence representation
-        # stable while making mixed timezone inputs comparable.
-        time_series = pd.to_datetime(
-            df[time_column], errors="coerce", utc=True
-        ).dt.tz_convert(None)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse time column: {str(e)}")
-
-    # Normalize split values: strip whitespace, lowercase, treat null/empty as missing
-    split_series = df[split_column].map(
-        lambda value: "" if pd.isna(value) else str(value).strip().casefold()
+    evaluation = temporal_analysis or evaluate_temporal_partitions(
+        df, time_column, split_column
     )
-
-    # Mask for valid (non-NaT) time values and non-empty split values
-    valid_time_mask = ~time_series.isna()
-    non_empty_split_mask = split_series != ''
-    combined_mask = valid_time_mask & non_empty_split_mask
-
-    # We'll only consider rows with valid time values and non-empty split values
-    df_filtered = df[combined_mask].copy()
-    time_series_filtered = time_series[combined_mask]
-    split_series_filtered = split_series[combined_mask]
-
-    # Check if we have any valid timestamps remaining
-    if len(df_filtered) == 0:
+    # Unknown/custom labels are not alphabetically ordered. The API exposes
+    # review_required with the reason rather than treating the result as clear.
+    if evaluation["ordered_partitions"] is None:
         return []
 
-    # List to hold findings (ORM objects) that we will commit and then convert to dicts
     findings_to_commit = []
-    # List to hold finding dicts for existing findings (which already have IDs)
     findings_to_return = []
-
-    # Group by split value
-    grouped = df_filtered.groupby(split_series_filtered)
-
-    # Calculate time ranges for each split
-    split_ranges = {}
-    for split_value, group in grouped:
-        group_time_series = time_series_filtered[group.index]
-        min_time = group_time_series.min()
-        max_time = group_time_series.max()
-        valid_rows = len(group)
-
-        split_ranges[split_value] = {
-            "min_time": min_time.isoformat() if not pd.isna(min_time) else None,
-            "max_time": max_time.isoformat() if not pd.isna(max_time) else None,
-            "valid_rows": valid_rows
+    for violation in evaluation["violations"]:
+        earlier_split = violation["earlier_split"]
+        later_split = violation["later_split"]
+        evidence = {
+            "time_column": time_column,
+            "split_column": split_column,
+            "detection": "temporal_overlap",
+            "classification": "later_partition_starts_before_earlier_partition_ends",
+            "evidence_strength": "confirmed",
+            "splits": evaluation["splits"],
+            "invalid_timestamp_rows": evaluation["invalid_timestamp_rows"],
+            "missing_split_rows": evaluation["missing_split_rows"],
+            "timestamp_timezone_normalization": "UTC",
+            "earlier_split": earlier_split,
+            "later_split": later_split,
+            "overlap_details": {
+                "earlier_max_timestamp": violation["earlier_max_timestamp"],
+                "later_min_timestamp": violation["later_min_timestamp"],
+            },
+            "boundary_overlap": violation["boundary_overlap"],
+            "affected_records": violation["affected_records"],
+            "affected_row_indices": [
+                record["row_index"] for record in violation["affected_records"]
+            ],
         }
-
-    # Check for temporal leakage between splits
-    # For conventional case: train -> test, validation -> test, etc.
-    # We'll check all pairs of splits where one should temporally precede the other
-    split_values = list(split_ranges.keys())
-
-    # Define conventional order (earlier to later)
-    conventional_order = ["train", "validation", "val", "test"]
-
-    # Check each pair of splits
-    for i, split1 in enumerate(split_values):
-        for j, split2 in enumerate(split_values):
-            if i >= j:  # Avoid duplicate pairs and self-pairs
-                continue
-
-            # Determine which split should come first based on conventional ordering
-            # If both splits are in conventional order, use that
-            # Otherwise, use alphabetical order as fallback
-            split1_order = conventional_order.index(split1) if split1 in conventional_order else len(conventional_order) + split_values.index(split1)
-            split2_order = conventional_order.index(split2) if split2 in conventional_order else len(conventional_order) + split_values.index(split2)
-
-            # If split1 should come before split2
-            if split1_order < split2_order:
-                earlier_split = split1
-                later_split = split2
-            else:
-                earlier_split = split2
-                later_split = split1
-
-            # Get time ranges
-            earlier_range = split_ranges[earlier_split]
-            later_range = split_ranges[later_split]
-
-            # Check for temporal overlap: later split begins before or at the end of earlier split
-            # Convert strings back to datetime for comparison
-            earlier_max = pd.to_datetime(earlier_range["max_time"]) if earlier_range["max_time"] else None
-            later_min = pd.to_datetime(later_range["min_time"]) if later_range["min_time"] is not None else None
-
-            # Skip if we don't have valid times
-            if earlier_max is None or later_min is None:
-                continue
-
-            # Check for overlap or boundary overlap
-            is_overlap = later_min <= earlier_max
-            is_boundary_overlap = later_min == earlier_max
-
-            if is_overlap:
-                # Build evidence for temporal leakage
-                evidence = {
-                    "time_column": time_column,
-                    "split_column": split_column,
-                    "detection": "temporal_overlap",
-                    "splits": split_ranges,
-                "invalid_timestamp_rows": int(time_series.isna().sum()),
-                "missing_split_rows": int((split_series == "").sum()),
-                "timestamp_timezone_normalization": "UTC",
+        existing = db.query(leakage_models.LeakageFinding).filter(
+            leakage_models.LeakageFinding.dataset_id == dataset_id,
+            leakage_models.LeakageFinding.finding_type == "temporal_leakage",
+            leakage_models.LeakageFinding.evidence == evidence,
+        ).first()
+        if existing is not None:
+            findings_to_return.append(
+                {
+                    "id": str(existing.id),
+                    "dataset_id": str(existing.dataset_id),
+                    "finding_type": existing.finding_type,
+                    "severity": existing.severity,
+                    "status": existing.status,
+                    "description": existing.description,
+                    "evidence": existing.evidence,
+                    "created_at": existing.created_at.isoformat()
+                    if existing.created_at
+                    else None,
                 }
+            )
+            continue
 
-                # Add boundary overlap flag if applicable
-                if is_boundary_overlap:
-                    evidence["boundary_overlap"] = True
+        description = (
+            f"Temporal boundary overlap detected between {earlier_split} and "
+            f"{later_split} periods."
+            if violation["boundary_overlap"]
+            else (
+                f"Temporal overlap detected between {earlier_split} and "
+                f"{later_split} periods: the later period begins before the "
+                "earlier period ends."
+            )
+        )
+        finding = leakage_models.LeakageFinding(
+            dataset_id=dataset_id,
+            finding_type="temporal_leakage",
+            severity="high",
+            status="open",
+            description=description,
+            evidence=evidence,
+        )
+        db.add(finding)
+        findings_to_commit.append(finding)
 
-                # Check if a finding with this evidence already exists
-                existing = db.query(leakage_models.LeakageFinding).filter(
-                    leakage_models.LeakageFinding.dataset_id == dataset_id,
-                    leakage_models.LeakageFinding.finding_type == "temporal_leakage",
-                    leakage_models.LeakageFinding.evidence == evidence
-                ).first()
-
-                if existing:
-                    # Update created_at to now (refresh)
-                    existing.created_at = pd.Timestamp.utcnow()
-                    db.add(existing)
-                    # Build finding dict from existing finding
-                    finding_dict = {
-                        "id": str(existing.id),
-                        "dataset_id": str(existing.dataset_id),
-                        "finding_type": existing.finding_type,
-                        "severity": existing.severity,
-                        "status": existing.status,
-                        "description": existing.description,
-                        "evidence": existing.evidence,
-                        "created_at": existing.created_at.isoformat() if existing.created_at else None
-                    }
-                    findings_to_return.append(finding_dict)
-                else:
-                    # Create new finding
-                    if is_boundary_overlap:
-                        description = f"Temporal boundary overlap detected between {earlier_split} and {later_split} periods."
-                    else:
-                        description = f"Temporal overlap detected between {earlier_split} and {later_split} periods: the {later_split} period begins before the {earlier_split} period ends."
-
-                    finding = leakage_models.LeakageFinding(
-                        dataset_id=dataset_id,
-                        finding_type="temporal_leakage",
-                        severity="high",
-                        status="open",
-                        description=description,
-                        evidence=evidence
-                    )
-                    db.add(finding)
-                    findings_to_commit.append(finding)
-
-    # Commit the new findings
     db.commit()
-
-    # Refresh the new findings to get IDs and other generated values
     for finding in findings_to_commit:
         db.refresh(finding)
-        # Build finding dict from new finding
-        finding_dict = {
-            "id": str(finding.id),
-            "dataset_id": str(finding.dataset_id),
-            "finding_type": finding.finding_type,
-            "severity": finding.severity,
-            "status": finding.status,
-            "description": finding.description,
-            "evidence": finding.evidence,
-            "created_at": finding.created_at.isoformat() if finding.created_at else None
-        }
-        findings_to_return.append(finding_dict)
-
+        findings_to_return.append(
+            {
+                "id": str(finding.id),
+                "dataset_id": str(finding.dataset_id),
+                "finding_type": finding.finding_type,
+                "severity": finding.severity,
+                "status": finding.status,
+                "description": finding.description,
+                "evidence": finding.evidence,
+                "created_at": finding.created_at.isoformat()
+                if finding.created_at
+                else None,
+            }
+        )
     return findings_to_return
 
 
@@ -1018,7 +969,7 @@ def detect_train_test_contamination(
     # First convert to string, but preserve actual null values as None for proper handling
     split_series = df[split_column].copy()
     # Handle actual null/NaN values by keeping them as None, then convert rest to string
-    split_series = split_series.where(split_series.isnull(), split_series.astype(str).str.strip().str.lower())
+    split_series = split_series.map(normalize_partition_label)
 
     # Mask for non-empty split values (exclude None/null values and empty strings)
     non_empty_split_mask = split_series.notna() & (split_series != '')
@@ -1068,14 +1019,11 @@ def detect_train_test_contamination(
             "in distinct partition labels."
         )
     else:
-        # Backwards-compatible full-content comparison excludes only the split
-        # and the legacy conventional row identifier. Users can select any
-        # other matching key explicitly through analysis configuration.
-        column_count = len(df_filtered.columns) - 1
+        # Exact-content matching excludes only partition assignment. No column
+        # name is treated as a row identifier implicitly; callers must
+        # explicitly configure comparison keys when that is their intent.
         df_for_hashing = df_filtered.drop(columns=[split_column])
-        id_columns = [col for col in df_for_hashing.columns if col.lower() == 'id']
-        if id_columns:
-            df_for_hashing = df_for_hashing.drop(columns=id_columns)
+        column_count = len(df_for_hashing.columns)
         detection_name = "exact_row_hash_overlap"
         classification = "exact_cross_partition_content_match"
         evidence_strength = "confirmed_exact"
@@ -1084,11 +1032,10 @@ def detect_train_test_contamination(
             "partition labels using the recorded matching fields."
         )
     if df_for_hashing.shape[1] == 0:
-        # There is no content left to compare after excluding the partition
-        # and the legacy conventional row identifier.
+        # There is no content left to compare after excluding the partition.
         return []
 
-    # Compute hash for each row (excluding split column and ID column)
+    # Compute hashes using the exact configured comparison fields.
     df_filtered['_row_hash'] = df_for_hashing.apply(hash_row, axis=1)
 
     # Group by row hash

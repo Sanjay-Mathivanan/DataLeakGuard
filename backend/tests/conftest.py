@@ -1,4 +1,14 @@
+import os
 import sys
+
+# Set test environment variables before importing app modules
+os.environ["AUTH_COOKIE_SECURE"] = "false"
+os.environ["AUTH_RATE_LIMIT_STORAGE_URI"] = "memory://"
+from tests.database_isolation import require_disposable_test_database_url
+
+os.environ["DATABASE_URL"] = require_disposable_test_database_url(
+    os.environ.get("DLCV_TEST_DATABASE_URL")
+)
 
 import pytest
 from fastapi.testclient import TestClient
@@ -6,6 +16,14 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session as OrmSession, sessionmaker
 
 import app.db.session
+from sqlalchemy.engine import make_url
+
+_bootstrap_database_url = make_url(str(app.db.session.engine.url))
+if _bootstrap_database_url.drivername not in {"sqlite", "sqlite+pysqlite"} or _bootstrap_database_url.database not in {
+    None, "", ":memory:"
+}:
+    raise RuntimeError("Test bootstrap database engine is not disposable in-memory SQLite.")
+
 from app.api.identity import get_current_user
 from app.core.auth_rate_limit import reset_auth_rate_limits
 from app.db.base import Base
@@ -69,6 +87,9 @@ def test_db(tmp_path, monkeypatch, isolated_storage):
         connect_args={"check_same_thread": False},
     )
     factory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    # Patch both names: API dependency overrides use TestingSessionLocal, but
+    # direct dependency/service access must not fall back to the global engine.
+    monkeypatch.setattr(app.db.session, "SessionLocal", factory)
     monkeypatch.setattr(app.db.session, "TestingSessionLocal", factory)
 
     Base.metadata.create_all(bind=engine)
@@ -86,6 +107,7 @@ def test_db(tmp_path, monkeypatch, isolated_storage):
 
     yield
 
+    # This engine and file were created by this fixture under pytest's tmp_path.
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
     _TEST_FIXTURE_OWNER_ID = None

@@ -5,12 +5,14 @@ import json
 import pandas as pd
 from pathlib import Path
 from typing import Tuple, Optional, List, Dict, Any
+from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 from app.db import models, leakage_models
 from app.utils.file_storage import PROCESSED_DIR, ORIGINAL_DIR, compute_file_sha256
 from app.utils.row_hashing import hash_row
 from app.core.config import settings
+from app.services.remediation_service import _write_record_identity_evidence
 from .repair_quarantine_utils import (
     validate_dataset_and_finding,
     get_and_validate_original_path,
@@ -22,6 +24,54 @@ from .repair_quarantine_utils import (
 )
 
 _COMBINED_REPAIR_ROW_REFERENCE_LIMIT = 200
+
+
+def _persist_duplicate_repair_identity(
+    *,
+    db: Session,
+    dataset: models.Dataset,
+    record: models.RepairRecord,
+    source_frame: pd.DataFrame,
+    output_hash: str,
+    removed_positions: list[int],
+) -> Optional[Path]:
+    """Persist verified identities for the legacy duplicate-repair endpoints too."""
+    removed = sorted(set(removed_positions))
+    plan = {
+        "affected_source_row_positions": removed,
+        "rows_to_remove": removed,
+        "quarantine_source_row_positions": [],
+        "remediation_configuration": {},
+    }
+    evidence, evidence_path = _write_record_identity_evidence(
+        db=db,
+        dataset=dataset,
+        record_id=str(record.id),
+        source_operation_id=None,
+        source_hash=str(dataset.file_sha256 or ""),
+        frame=source_frame,
+        output_hash=output_hash,
+        output_source_positions=[
+            ordinal for ordinal in range(len(source_frame)) if ordinal not in set(removed)
+        ],
+        quarantine_source_positions=[],
+        plan=plan,
+    )
+    if evidence.get("status") != "verified" or evidence_path is None:
+        raise ValueError(
+            "Verified original-record identity evidence could not be generated for duplicate repair"
+        )
+    metadata = dict(record.operation_metadata) if isinstance(record.operation_metadata, dict) else {}
+    metadata["artifact_lineage"] = {
+        "parent_operation_id": None,
+        "parent_sha256": dataset.file_sha256,
+        "original_sha256": dataset.file_sha256,
+        "output_sha256": output_hash,
+        "verification": {"all_checks_passed": True},
+    }
+    metadata["record_identity_evidence"] = evidence
+    record.operation_metadata = metadata
+    return evidence_path
 
 
 def repair_exact_duplicates(
@@ -216,6 +266,7 @@ def repair_exact_duplicates(
         processed_filename = generate_output_filename(dataset.storage_filename)
         processed_path = PROCESSED_DIR / processed_filename
         output_created = False
+        identity_evidence_path: Optional[Path] = None
 
         PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
         try:
@@ -291,11 +342,22 @@ def repair_exact_duplicates(
             repair_record.affected_columns = []
             repair_record.quarantine_info = None
             repair_record.operation_metadata = operation_metadata
-
             db.add(repair_record)
+            db.flush()
+            identity_evidence_path = _persist_duplicate_repair_identity(
+                db=db,
+                dataset=dataset,
+                record=repair_record,
+                source_frame=df,
+                output_hash=processed_sha256,
+                removed_positions=indices_to_remove,
+            )
+
             db.commit()
             db.refresh(repair_record)
         except Exception:
+            if identity_evidence_path is not None:
+                identity_evidence_path.unlink(missing_ok=True)
             cleanup_created_output_if_unreferenced(
                 db, processed_path, processed_filename, output_created
             )
@@ -589,13 +651,16 @@ def generate_combined_exact_duplicate_repair(
         "affected_row_indices_sha256": affected_row_indices_sha256,
         "removed_row_indices": removed_row_indices,
     }
-    preview_token = hashlib.sha256(
+    preview_timestamp = datetime.now(timezone.utc).isoformat()
+    preview_payload_hash = hashlib.sha256(
         json.dumps(
             preview_payload,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
+    # Composite token: hash|timestamp (using | as separator since timestamp contains .)
+    preview_token = f"{preview_payload_hash}|{preview_timestamp}"
 
     if preview_only:
         return {
@@ -620,7 +685,33 @@ def generate_combined_exact_duplicate_repair(
             status_code=status.HTTP_428_PRECONDITION_REQUIRED,
             detail="Run a current preview and provide its token before confirming combined cleaning",
         )
-    if not hmac.compare_digest(expected_preview_token, preview_token):
+    # Parse composite token: hash|timestamp (using | as separator since timestamp contains .)
+    try:
+        expected_hash, expected_timestamp_str = expected_preview_token.split("|", 1)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid preview token format",
+        )
+    # Validate token expiration
+    try:
+        expected_timestamp = datetime.fromisoformat(expected_timestamp_str)
+        now = datetime.now(timezone.utc)
+        age_seconds = (now - expected_timestamp).total_seconds()
+        if age_seconds > settings.PREVIEW_TOKEN_TTL_SECONDS:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Preview token expired (age: {int(age_seconds)}s, max: {settings.PREVIEW_TOKEN_TTL_SECONDS}s). Request a new preview.",
+            )
+    except ValueError as e:
+        import logging
+        logging.error(f"Failed to parse timestamp: {expected_timestamp_str}, error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invalid preview token timestamp",
+        )
+    # Validate payload hash matches
+    if not hmac.compare_digest(expected_hash, preview_payload_hash):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Combined-cleaning inputs changed after preview; preview the current selection again",
@@ -662,6 +753,7 @@ def generate_combined_exact_duplicate_repair(
     processed_path = None
     processed_filename = None
     output_created = False
+    identity_evidence_path: Optional[Path] = None
     try:
         for _ in range(5):
             processed_filename = generate_output_filename(dataset.storage_filename)
@@ -681,6 +773,17 @@ def generate_combined_exact_duplicate_repair(
         with output:
             cleaned_frame.to_csv(output, index=False) if dataset.format.upper() == "CSV" else cleaned_frame.to_excel(output, index=False)
         output_sha256 = compute_file_sha256(processed_path)
+        verified_output = (
+            pd.read_csv(processed_path, dtype=str)
+            if dataset.format.upper() == "CSV"
+            else pd.read_excel(processed_path, dtype=str)
+        )
+        if (
+            len(verified_output) != len(cleaned_frame)
+            or list(verified_output.columns) != list(original_frame.columns)
+            or not verified_output.equals(cleaned_frame.reset_index(drop=True))
+        ):
+            raise ValueError("Combined repair output failed row/schema/content verification")
 
         record = models.RepairRecord(
             dataset_id=dataset_id,
@@ -695,10 +798,35 @@ def generate_combined_exact_duplicate_repair(
             quarantine_info=None,
             operation_metadata=metadata,
         )
+        record.operation_metadata["verification"] = {
+            "all_checks_passed": True,
+            "output_readable": True,
+            "output_schema_matches": True,
+            "output_row_count_matches": True,
+            "output_content_matches_transform": True,
+        }
+        record.operation_metadata["artifact_lineage"] = {
+            "parent_operation_id": None,
+            "parent_sha256": input_sha256,
+            "original_sha256": input_sha256,
+            "output_sha256": output_sha256,
+            "verification": {"all_checks_passed": True},
+        }
         db.add(record)
+        db.flush()
+        identity_evidence_path = _persist_duplicate_repair_identity(
+            db=db,
+            dataset=dataset,
+            record=record,
+            source_frame=original_frame,
+            output_hash=output_sha256,
+            removed_positions=removed_row_indices,
+        )
         db.commit()
         db.refresh(record)
     except Exception as exc:
+        if identity_evidence_path is not None:
+            identity_evidence_path.unlink(missing_ok=True)
         if processed_path is not None and processed_filename is not None:
             cleanup_created_output_if_unreferenced(
                 db, processed_path, processed_filename, output_created

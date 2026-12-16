@@ -104,8 +104,22 @@ def save_upload_file(
 
 
 def get_file_path(storage_filename: str) -> Path:
-    """Return absolute Path to stored original file."""
-    return ORIGINAL_DIR / storage_filename
+    """Resolve an original artifact without allowing storage-root escape.
+
+    Resolving before checking containment also rejects symlinks that point
+    outside the configured original-artifact directory. The check is shared by
+    all dataset readers rather than being limited to comparison endpoints.
+    """
+    if not isinstance(storage_filename, str) or not storage_filename:
+        raise ValueError("Invalid stored artifact name")
+
+    storage_root = ORIGINAL_DIR.resolve()
+    candidate = (storage_root / storage_filename).resolve()
+    try:
+        candidate.relative_to(storage_root)
+    except ValueError:
+        raise ValueError("Stored artifact is outside the permitted storage root") from None
+    return candidate
 
 
 def compute_file_sha256(file_path: Path) -> str:

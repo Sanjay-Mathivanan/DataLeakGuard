@@ -45,7 +45,7 @@ class ImputationPreviewRequest(BaseModel):
 
 
 class ImputationExecuteRequest(ImputationPreviewRequest):
-    preview_token: str = Field(min_length=64, max_length=64)
+    preview_token: str = Field(min_length=64, max_length=200)
     confirmed: bool = False
 
 

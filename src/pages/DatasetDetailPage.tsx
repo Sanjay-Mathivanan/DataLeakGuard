@@ -1,3 +1,6 @@
+import { DatasetWorkflowNav } from '../components/dataset/DatasetWorkflowNav';
+import { CopyableId, formatDateTime } from '../components/common/ListPagination';
+import { SplitDistribution } from '../components/common/IntelligenceCharts';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -44,7 +47,7 @@ export const DatasetDetailPage: React.FC = () => {
   const initialTab = ['overview', 'profile', 'integrity', 'distribution', 'history'].includes(requestedTab ?? '')
     ? requestedTab as 'overview' | 'profile' | 'integrity' | 'distribution' | 'history'
     : 'overview';
-  const [activeTab, setActiveTab] = useState<'overview' | 'profile' | 'integrity' | 'distribution' | 'history'>(initialTab);
+  const activeTab = initialTab;
   const [findingTotal, setFindingTotal] = useState<number | null>(null);
   const [refreshingProfile, setRefreshingProfile] = useState(false);
 
@@ -95,7 +98,7 @@ export const DatasetDetailPage: React.FC = () => {
         </p>
         <button
           onClick={() => navigate('/datasets')}
-          className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors shadow-xs"
+          className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white transition-colors shadow-xs button-primary"
         >
           Return to Datasets
         </button>
@@ -125,16 +128,16 @@ export const DatasetDetailPage: React.FC = () => {
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Top Header Card */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs">
+      <header className="data-detail-heading">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-mono text-teal-700 uppercase tracking-wider font-semibold">
+              <span className="text-xs font-mono text-blue-700 uppercase tracking-wider font-semibold">
                 {dataset.format} · {dataset.type === 'computer-vision' ? 'Computer Vision Cohort' : 'Tabular Dataset'}
               </span>
               <StatusBadge status={dataset.status} size="sm" />
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 font-mono">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
               {dataset.name}
             </h1>
             <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
@@ -144,113 +147,24 @@ export const DatasetDetailPage: React.FC = () => {
 
           {/* Action CTAs */}
           <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
-            <button
-              onClick={() => navigate(`/analysis-setup/${dataset.id}`)}
-              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors flex items-center gap-1.5 shadow-xs"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>Analysis Setup</span>
-            </button>
-
-            <button
-              onClick={() => navigate(`/leakage-analysis/${dataset.id}`)}
-              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-teal-700 hover:bg-teal-800 text-white transition-colors flex items-center gap-1.5 shadow-xs"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span>View Leakage Findings</span>
-            </button>
-
-            <button
-              onClick={() => navigate(`/repair/${dataset.id}`)}
-              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition-colors flex items-center gap-1.5 shadow-2xs"
-            >
-              <Wrench className="w-3.5 h-3.5 text-teal-700" />
-              <span>Remediation Center</span>
+            <button type="button" onClick={() => navigate(`/analysis-setup/${dataset.id}`)} className="button-primary">
+              <Play size={16} aria-hidden="true" /> Scan for leakage
             </button>
           </div>
         </div>
-
-        {/* Tab Navigation */}
-        <div className="mt-6 pt-4 border-t border-slate-100 flex items-center gap-1 overflow-x-auto">
-          {[
-            { key: 'overview', label: 'Overview' },
-            { key: 'profile', label: isCV ? 'Image ZIP Profile' : 'Feature Profiles' },
-            { key: 'integrity', label: 'Persisted Findings' },
-            { key: 'distribution', label: 'Distribution & Splits' },
-            { key: 'history', label: 'Audit History' }
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key as any)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                activeTab === tab.key
-                  ? 'bg-teal-50 text-teal-800 border border-teal-200/80 font-semibold shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
+        <details className="text-sm text-slate-600"><summary>Technical details</summary><CopyableId value={dataset.id} /></details>
+      </header>
+      <DatasetWorkflowNav datasetId={dataset.id} />
 
       {/* Tab 1: Overview */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
-          {/* Stat Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-xs">
-              <span className="text-[11px] text-slate-500 block">{isCV ? 'Images in ZIP' : 'Dataset Rows'}</span>
-              <span className="text-xl font-bold font-mono text-slate-900 tabular-nums">
-                {(dataset.sampleCount ?? (isCV ? dataset.profile?.imageCount : null))?.toLocaleString() ?? '—'}
-              </span>
-              <span className="text-[10px] text-slate-500 block mt-0.5">Reported by the dataset profiler</span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-xs">
-              <span className="text-[11px] text-slate-500 block">{isCV ? 'Image Format' : 'Feature Columns'}</span>
-              <span className="text-xl font-bold font-mono text-slate-900 tabular-nums">
-                {isCV ? dataset.profile?.format ?? '—' : dataset.featureCount ?? '—'}
-              </span>
-              <span className="text-[10px] text-slate-500 block mt-0.5">
-                {isCV ? 'From the image ZIP profile' : 'From the tabular profile'}
-              </span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-xs">
-              <span className="text-[11px] text-slate-500 block">Target Classes</span>
-              <span className="text-xl font-bold font-mono text-slate-900 tabular-nums">
-                {dataset.profile?.targetColumn ? dataset.classCount ?? 'Unavailable' : 'Not configured'}
-              </span>
-              <span className="text-[10px] text-slate-500 block mt-0.5">
-                {dataset.profile?.targetColumn
-                  ? `Observed classes in ${dataset.profile.targetColumn}`
-                  : 'Select a target column during analysis to compute classes'}
-              </span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-xs">
-              <span className="text-[11px] text-slate-500 block">Persisted Findings</span>
-              <button
-                type="button"
-                onClick={() => navigate(`/leakage-analysis/${dataset.id}`)}
-                className="mt-1 text-sm font-semibold text-teal-700 hover:text-teal-900"
-              >
-                {findingTotal !== null ? `${findingTotal.toLocaleString()} findings · View` : 'View findings'}
-              </button>
-              <span className="text-[10px] text-slate-500 block mt-0.5">Counts come from persisted finding records</span>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 bg-white shadow-xs">
-              <span className="text-[11px] text-slate-500 block">Last Analysis Timestamp</span>
-              <span className="text-xs font-mono font-medium text-slate-800 block truncate">
-                {dataset.lastAnalysis != null ? new Date(dataset.lastAnalysis).toLocaleString() : 'Not analyzed'}
-              </span>
-              <span className="text-[10px] text-slate-500 block mt-0.5">
-                {dataset.lastAnalysis != null ? 'Most recent successful analysis' : 'No successful analysis is recorded'}
-              </span>
-            </div>
-          </div>
+          <dl className="flex flex-wrap gap-x-8 gap-y-3 border-b border-slate-200 pb-4 text-sm">
+            <div><dt className="text-xs text-slate-500">{isCV ? 'Images' : 'Rows'}</dt><dd className="font-semibold tabular-nums">{(dataset.sampleCount ?? (isCV ? dataset.profile?.imageCount : null))?.toLocaleString() ?? 'Unavailable'}</dd></div>
+            <div><dt className="text-xs text-slate-500">{isCV ? 'Format' : 'Columns'}</dt><dd className="font-semibold">{isCV ? dataset.profile?.format ?? 'Unavailable' : dataset.featureCount ?? 'Unavailable'}</dd></div>
+            <div><dt className="text-xs text-slate-500">Findings</dt><dd><button type="button" className="text-link" onClick={() => navigate(`/leakage-analysis/${dataset.id}`)}>{findingTotal !== null ? findingTotal.toLocaleString() : 'View'} findings</button></dd></div>
+            <div><dt className="text-xs text-slate-500">Last scan</dt><dd className="font-medium">{dataset.lastAnalysis != null ? formatDateTime(dataset.lastAnalysis) : 'Not scanned'}</dd></div>
+          </dl>
 
           {/* Tabular vs CV Sample Preview Cards */}
           {isCV ? (
@@ -306,16 +220,17 @@ export const DatasetDetailPage: React.FC = () => {
           ) : (
             <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs">
               <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-semibold text-slate-900">Raw Data Row Previews (First 6 Records)</h3>
+                <h3 className="text-sm font-semibold text-slate-900">Data preview · up to 6 sample rows</h3>
                 <span className="text-[11px] font-mono text-slate-500">
                   {dataset.columns?.length ?? dataset.featureCount ?? '—'} columns
                 </span>
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500 font-mono uppercase tracking-wider">
+              <div className="data-preview-table overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left text-sm">
+                  <thead className="sticky top-0 bg-slate-50 text-slate-600">
                     <tr>
+                      <th scope="col">Row</th>
                       {dataset.columns?.map((col) => (
                         <th key={col.name} className="px-3 py-2.5 whitespace-nowrap">
                           {col.name}
@@ -324,11 +239,11 @@ export const DatasetDetailPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {dataset.previewRows?.map((row, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/80">
+                    {dataset.previewRows?.slice(0, 6).map((row, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50/80"><th scope="row">{idx + 1}</th>
                         {dataset.columns?.map((col) => (
-                          <td key={col.name} className="px-3 py-2 font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                            {String(row[col.name] ?? '-')}
+                          <td key={col.name} className="max-w-[240px] px-3 py-2 text-slate-700 whitespace-normal break-words">
+                            {row[col.name] == null ? <span className='text-slate-500'>Missing</span> : String(row[col.name])}
                           </td>
                         ))}
                       </tr>
@@ -347,7 +262,7 @@ export const DatasetDetailPage: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                {isCV ? 'Image ZIP Profile' : 'Feature Schema & Cardinality'}
+                {isCV ? 'Image ZIP Profile' : 'Column profile'}
               </h3>
               <p className="text-xs text-slate-500">
                 {isCV
@@ -377,7 +292,7 @@ export const DatasetDetailPage: React.FC = () => {
                   type="button"
                   onClick={() => void refreshProfile()}
                   disabled={refreshingProfile}
-                  className="rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 button-primary"
                 >
                   {refreshingProfile ? 'Profiling…' : 'Refresh detailed profile'}
                 </button>
@@ -393,14 +308,14 @@ export const DatasetDetailPage: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-xs">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">Persisted Findings</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Findings</h3>
               <p className="text-xs text-slate-500">
                 Findings are filtered and paginated by the backend. Counts summarize persisted records, not detector execution coverage.
               </p>
             </div>
             <button
               onClick={() => navigate(`/leakage-analysis/${dataset.id}`)}
-              className="px-3 py-1.5 text-xs font-semibold rounded bg-teal-700 hover:bg-teal-800 text-white transition-colors shadow-xs"
+              className="px-3 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 text-white transition-colors shadow-xs button-primary"
             >
               Open Leakage Workspace
             </button>
@@ -416,19 +331,12 @@ export const DatasetDetailPage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate(`/distribution-analysis?datasetId=${encodeURIComponent(dataset.id)}`)}
-            className="rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+            className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 button-primary"
           >
             Analyze configured partitions
           </button>
           {dataset.profile?.splitColumn && dataset.profile.splitRowCounts ? (
-            <div className="space-y-3">
-              <p className="text-xs text-slate-600">Observed split row counts for configured column <strong>{dataset.profile.splitColumn}</strong>. These are descriptive counts, not distribution-shift metrics.</p>
-              <div className="grid sm:grid-cols-2 gap-2">
-                {Object.entries(dataset.profile.splitRowCounts).map(([label, count]) => (
-                  <div key={label} className="rounded-lg border border-slate-200 p-3 flex justify-between text-xs"><span>{label}</span><strong>{count.toLocaleString()} rows</strong></div>
-                ))}
-              </div>
-            </div>
+            <SplitDistribution scope="Observed partition rows" column={dataset.profile.splitColumn} counts={dataset.profile.splitRowCounts} />
           ) : (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
               Split counts are unavailable. Run analysis with an explicit split column to persist its observed row counts. No distribution-shift detector is implemented here.

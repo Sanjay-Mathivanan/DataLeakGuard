@@ -1,12 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   ApiUser,
+  ApiAuthResponse,
   getCurrentUserApi,
   loginApi,
   logoutApi,
   registerApi,
   updateProfileApi,
 } from '../services/api';
+import { setCsrfToken as setGlobalCsrfToken } from '../services/csrf';
 
 export interface User {
   id: string;
@@ -19,6 +21,7 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  csrfToken: string | null;
   login: (email: string, pass: string, rememberMe?: boolean) => Promise<boolean>;
   register: (name: string, email: string, pass: string) => Promise<boolean>;
   updateProfile: (name: string, email: string) => Promise<void>;
@@ -38,13 +41,24 @@ const fromApiUser = (user: ApiUser): User => ({
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [csrfToken, setCsrfToken] = useState<string | null>(null);
 
   const refreshUser = useCallback(async () => {
     try {
       const current = await getCurrentUserApi();
-      setUser(current ? fromApiUser(current.user) : null);
+      if (current) {
+        setUser(fromApiUser(current.user));
+        setCsrfToken(current.csrfToken);
+        setGlobalCsrfToken(current.csrfToken);
+      } else {
+        setUser(null);
+        setCsrfToken(null);
+        setGlobalCsrfToken(null);
+      }
     } catch {
       setUser(null);
+      setCsrfToken(null);
+      setGlobalCsrfToken(null);
     } finally {
       setIsLoading(false);
     }
@@ -57,12 +71,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, pass: string) => {
     const result = await loginApi(email, pass);
     setUser(fromApiUser(result.user));
+    setCsrfToken(result.csrfToken);
+    setGlobalCsrfToken(result.csrfToken);
     return true;
   };
 
   const register = async (name: string, email: string, pass: string) => {
     const result = await registerApi(name, email, pass);
     setUser(fromApiUser(result.user));
+    setCsrfToken(result.csrfToken);
+    setGlobalCsrfToken(result.csrfToken);
     return true;
   };
 
@@ -76,6 +94,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await logoutApi();
     } finally {
       setUser(null);
+      setCsrfToken(null);
+      setGlobalCsrfToken(null);
     }
   };
 
@@ -85,6 +105,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         isAuthenticated: !!user,
         isLoading,
+        csrfToken,
         login,
         register,
         updateProfile,

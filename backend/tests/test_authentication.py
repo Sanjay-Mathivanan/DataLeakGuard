@@ -341,7 +341,7 @@ def test_auth_origin_validation_and_referer_fallback(auth_client):
 )
 @pytest.mark.parametrize(
     "origin",
-    ["http://localhost:3000", "http://127.0.0.1:3000"],
+    ["http://localhost:3000"],
 )
 def test_auth_preflight_allows_vite_development_origins(auth_client, path, origin):
     response = auth_client.options(
@@ -379,7 +379,7 @@ def test_auth_preflight_rejects_unapproved_origin(auth_client, path):
 def test_login_and_registration_reach_auth_endpoints_from_loopback_dev_origin(
     auth_client,
 ):
-    origin = "http://127.0.0.1:3000"
+    origin = "http://localhost:3000"
     payload = {
         "email": "cors-user@example.test",
         "display_name": "CORS Test",
