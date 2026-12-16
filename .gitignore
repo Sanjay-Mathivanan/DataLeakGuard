@@ -49,3 +49,21 @@ backups/
 
 # Uploaded datasets and generated repair/quarantine artifacts
 /backend/storage/
+
+
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables
+.env
+
+# IDE files
+.vscode/
