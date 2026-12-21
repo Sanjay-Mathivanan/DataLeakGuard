@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-12T17:28:47+05:30",
+  "title": "Design System: DataLeakGuard-CV",
+  "extensions": {
+    "colorMeta": {
+      "brand": {
+        "role": "primary",
+        "displayName": "Notebook Violet",
+        "canonical": "#5145cd",
+        "tonalRamp": ["#19164a", "#29236d", "#393391", "#5145cd", "#786fe0", "#a79af5", "#d2ccfb", "#f2f0ff"]
+      },
+      "canvas": {
+        "role": "neutral",
+        "displayName": "Canvas",
+        "canonical": "#f5f7fb",
+        "tonalRamp": ["#101525", "#273149", "#414c66", "#667085", "#98a3b8", "#c7cedb", "#e1e5ee", "#f5f7fb"]
+      }
+    },
+    "shadows": [
+      {"name": "panel", "value": "0 1px 2px rgb(15 23 42 / 3%)", "purpose": "Quietly ground evidence panels against the page canvas."},
+      {"name": "popup", "value": "0 12px 32px rgb(15 23 42 / 14%)", "purpose": "Separate transient menus and dialogs from content."}
+    ],
+    "motion": [
+      {"name": "standard", "value": "150ms ease", "purpose": "Short control-state feedback; honor reduced-motion preferences."}
+    ],
+    "breakpoints": [
+      {"name": "workspace", "value": "64rem"},
+      {"name": "tablet", "value": "49rem"},
+      {"name": "compact", "value": "41rem"}
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "buttonPrimary",
+      "description": "The single prominent action in a task context.",
+      "html": "<button class=\"ds-button-primary\">Run analysis</button>",
+      "css": ".ds-button-primary{min-height:40px;padding:9px 16px;border:1px solid #5145cd;border-radius:8px;background:#5145cd;color:#fff;font:600 14px 'Instrument Sans',sans-serif}.ds-button-primary:hover{background:#4338ae}.ds-button-primary:focus-visible{outline:3px solid #5145cd;outline-offset:2px}.ds-button-primary:active{background:#393391}.ds-button-primary:disabled{opacity:.55;cursor:not-allowed}"
+    },
+    {
+      "name": "Secondary action",
+      "kind": "button",
+      "refersTo": "buttonSecondary",
+      "description": "A low-emphasis, non-destructive alternative.",
+      "html": "<button class=\"ds-button-secondary\">Cancel</button>",
+      "css": ".ds-button-secondary{min-height:40px;padding:9px 14px;border:1px solid #8994a8;border-radius:8px;background:#fff;color:#101525;font:500 14px 'Instrument Sans',sans-serif}.ds-button-secondary:hover{background:#f8fafc}.ds-button-secondary:focus-visible{outline:3px solid #5145cd;outline-offset:2px}.ds-button-secondary:active{background:#eef1f8}.ds-button-secondary:disabled{opacity:.55;cursor:not-allowed}"
+    },
+    {
+      "name": "Labeled field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Compact form control with an explicit label and visible focus.",
+      "html": "<label class=\"ds-field-label\">Dataset<input class=\"ds-field\" type=\"text\"></label>",
+      "css": ".ds-field-label{display:grid;gap:4px;color:#101525;font:600 13px 'Instrument Sans',sans-serif}.ds-field{min-width:0;min-height:40px;padding:8px 10px;border:1px solid #8994a8;border-radius:8px;background:#fff;color:#101525;font:400 14px 'Instrument Sans',sans-serif}.ds-field:focus-visible{outline:3px solid #5145cd;outline-offset:1px;border-color:#5145cd}.ds-field:disabled{background:#f8fafc;color:#667085}"
+    },
+    {
+      "name": "Evidence panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Groups related evidence without decorative elevation.",
+      "html": "<section class=\"ds-panel\"><h2>Recorded measurements</h2><p>Values and limitations stay together.</p></section>",
+      "css": ".ds-panel{min-width:0;padding:20px;border:1px solid #e1e5ee;border-radius:12px;background:#fff;color:#101525;font:400 14px/1.5 'Instrument Sans',sans-serif}.ds-panel h2{margin:0 0 8px;font-size:18px}.ds-panel p{margin:0;color:#667085}"
+    },
+    {
+      "name": "Evidence state",
+      "kind": "chip",
+      "refersTo": "statusBadge",
+      "description": "A textual state that does not rely on color alone.",
+      "html": "<span class=\"ds-evidence-state\" data-state=\"unavailable\">Unavailable</span>",
+      "css": ".ds-evidence-state{display:inline-flex;min-height:24px;align-items:center;padding:2px 8px;border:1px solid #8994a8;border-radius:6px;background:#f8fafc;color:#101525;font:600 12px/1.4 'Instrument Sans',sans-serif}.ds-evidence-state[data-state='unavailable']{border-color:#b45309;background:#fff7ed;color:#78350f}.ds-evidence-state:focus-visible{outline:3px solid #5145cd;outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Lab Notebook",
+    "overview": "DataLeakGuard-CV is a scientific workspace, not a marketing surface. Its visual language prioritizes an orderly reading path through real evidence: a stable shell, compact technical tables, consistent measurement typography, and restrained accents. Keep historical evidence and its qualification visible without implying that descriptive similarity proves safety or causality.\n\nOperate with calm precision. Existing route structure, workflows, backend wording, calculations, data, and qualification semantics outrank visual embellishment. Prefer small shared-style corrections to page rewrites.",
+    "keyCharacteristics": ["one violet action accent", "semantic evidence states", "compact readable density", "gently rounded controls", "tabular figures", "durable light/dark contrast"],
+    "rules": [
+      {"name": "The Evidence-State Rule", "body": "Keep measured zero, unavailable, unsupported, stale, and descriptive-only visually and textually distinct. Only render a quantitative value when the persisted evidence contains it.", "section": "colors"}
+    ],
+    "dos": ["Do use the frontmatter tokens for shared surfaces, control shapes, spacing, and typography.", "Do preserve all original values, denominators, category labels, provenance, limitations, and unavailable states.", "Do provide visible focus and accessible names for icon-only actions and scrollable evidence.", "Do keep overlays and charts usable in both theme modes.", "Do use local, licensed assets; the Instrument Sans OFL notice ships with its font file."],
+    "donts": ["Don’t infer verification, compliance, leakage absence, causal impact, or model quality from presentation.", "Don’t bind a chart’s internal data keys to arbitrary user-controlled labels.", "Don’t clip evidence names solely to keep a card uniform.", "Don’t add mock records, decorative metrics, external font fetches, or new navigation destinations.", "Don’t claim viewport, browser, or WCAG conformance without corresponding test evidence."]
+  }
+}

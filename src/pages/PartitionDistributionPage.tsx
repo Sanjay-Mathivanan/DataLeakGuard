@@ -1,3 +1,5 @@
+import { chartTooltip, chartTooltipText, chartTick } from '../components/common/chartPresentation';
+import { TableRegion } from '../components/common/TableRegion';
 import { SplitDistribution } from '../components/common/IntelligenceCharts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -74,17 +76,15 @@ export function getPartitionDistributionContentState(input: {
 
 export function buildPartitionCategoryChartData(
   values: unknown,
-  referencePartition: string,
-  comparisonPartition: string,
   limit = 20
-): Array<Record<string, string | number | null>> {
+): Array<{ category: string; reference: number | null; comparison: number | null }> {
   if (!Array.isArray(values)) return [];
   return values.slice(0, limit).map((value) => {
     const item = asRecord(value);
     return {
       category: String(item.category ?? ''),
-      [referencePartition]: asNumber(item.reference_percentage),
-      [comparisonPartition]: asNumber(item.comparison_percentage),
+      reference: asNumber(item.reference_percentage),
+      comparison: asNumber(item.comparison_percentage),
     };
   });
 }
@@ -181,9 +181,8 @@ export const PartitionDistributionPage: React.FC = () => {
       const comparisonMean = asNumber(comparison.mean);
       return referenceMean === null || comparisonMean === null
         ? []
-        : [{ feature: name, [String(result.reference_partition ?? 'Reference')]: referenceMean,
-          [String(result.comparison_partition ?? 'Comparison')]: comparisonMean }];
-    }), [features, result.reference_partition, result.comparison_partition]);
+        : [{ feature: name, reference: referenceMean, comparison: comparisonMean }];
+    }), [features]);
 
   const categoricalColumns = Object.entries(features)
     .filter(([, value]) => asRecord(value).kind === 'categorical')
@@ -197,21 +196,13 @@ export const PartitionDistributionPage: React.FC = () => {
     : [];
   const referenceLabel = String(result.reference_partition ?? 'Reference');
   const comparisonLabel = String(result.comparison_partition ?? 'Comparison');
-  const categoryChartData = buildPartitionCategoryChartData(
-    categoryRows,
-    referenceLabel,
-    comparisonLabel
-  );
+  const categoryChartData = buildPartitionCategoryChartData(categoryRows);
   const targetClassRows = Array.isArray(target.class_distribution)
     ? target.class_distribution.map((value) => asRecord(value))
     : Array.isArray(target.categories)
       ? target.categories.map((value) => asRecord(value))
       : [];
-  const targetChartData = buildPartitionCategoryChartData(
-    targetClassRows,
-    referenceLabel,
-    comparisonLabel
-  );
+  const targetChartData = buildPartitionCategoryChartData(targetClassRows);
 
   const contentState = getPartitionDistributionContentState({
     loading: loadingDataset || running,
@@ -250,7 +241,7 @@ export const PartitionDistributionPage: React.FC = () => {
   }
 
   return (
-    <main className="mx-auto max-w-7xl space-y-6">
+    <div className="mx-auto max-w-7xl space-y-6">
       <header>
         <span className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-ink)]">
           Within-dataset comparison
@@ -262,7 +253,7 @@ export const PartitionDistributionPage: React.FC = () => {
         </p>
       </header>
 
-      <section className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs md:grid-cols-4">
+      <section aria-label="Configure partition comparison" className="workspace-comparison-setup panel">
         <label className="text-xs font-medium text-slate-700">
           Dataset
           <select
@@ -326,7 +317,7 @@ export const PartitionDistributionPage: React.FC = () => {
             {running ? 'Analyzing…' : 'Run comparison'}
           </button>
         </div>
-      {dataset && <div className="space-y-2 md:col-span-4">
+      {dataset && <div className="col-span-full space-y-2 wrap-anywhere">
           <Link className="text-xs text-[var(--accent-ink)] underline" to={`/datasets/${dataset.id}`}>Open dataset workspace</Link>
           <p className="text-xs text-slate-600">
             Configured split column: <strong>{configuredSplit || 'Not configured'}</strong>
@@ -471,13 +462,13 @@ export const PartitionDistributionPage: React.FC = () => {
               <div className="mt-4 h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={targetChartData}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="category" />
-                    <YAxis unit="%" />
-                    <Tooltip />
-                    <Legend />
-                    <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="var(--chart-series-three)" />
-                    <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="var(--chart-series-one)" />
+                    <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
+                    <XAxis tick={chartTick} dataKey="category" />
+                    <YAxis tick={chartTick} unit="%" />
+                    <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} />
+                    <Legend formatter={(label) => <span className="wrap-anywhere text-[var(--ink)]">{label}</span>} />
+                    <Bar isAnimationActive={false} dataKey="reference" name={referenceLabel} fill="var(--chart-series-three)" />
+                    <Bar isAnimationActive={false} dataKey="comparison" name={comparisonLabel} fill="var(--chart-series-one)" />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -520,13 +511,13 @@ export const PartitionDistributionPage: React.FC = () => {
                 <div className="h-72">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={numericChartData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="feature" />
-                      <YAxis />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="var(--chart-series-three)" />
-                      <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="var(--chart-series-one)" />
+                      <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
+                      <XAxis tick={chartTick} dataKey="feature" />
+                      <YAxis tick={chartTick} />
+                      <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} />
+                      <Legend formatter={(label) => <span className="wrap-anywhere text-[var(--ink)]">{label}</span>} />
+                      <Bar isAnimationActive={false} dataKey="reference" name={referenceLabel} fill="var(--chart-series-three)" />
+                      <Bar isAnimationActive={false} dataKey="comparison" name={comparisonLabel} fill="var(--chart-series-one)" />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -554,13 +545,13 @@ export const PartitionDistributionPage: React.FC = () => {
                 <div className="mt-4 h-72">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={categoryChartData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="category" />
-                      <YAxis unit="%" />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey={String(result.reference_partition ?? 'Reference')} fill="var(--chart-series-three)" />
-                      <Bar dataKey={String(result.comparison_partition ?? 'Comparison')} fill="var(--chart-series-one)" />
+                      <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
+                      <XAxis tick={chartTick} dataKey="category" />
+                      <YAxis tick={chartTick} unit="%" />
+                      <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} />
+                      <Legend formatter={(label) => <span className="wrap-anywhere text-[var(--ink)]">{label}</span>} />
+                      <Bar isAnimationActive={false} dataKey="reference" name={referenceLabel} fill="var(--chart-series-three)" />
+                      <Bar isAnimationActive={false} dataKey="comparison" name={comparisonLabel} fill="var(--chart-series-one)" />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -576,7 +567,7 @@ export const PartitionDistributionPage: React.FC = () => {
                 : 'Not configured'} · Partitions:{' '}
               {String(result.reference_partition)} vs {String(result.comparison_partition)}
             </p>
-            <div className="overflow-x-auto">
+            <TableRegion label="Partition feature statistics">
               <table className="w-full min-w-[700px] text-left text-xs">
                 <thead className="border-b bg-slate-50 text-slate-600">
                   <tr>
@@ -611,7 +602,7 @@ export const PartitionDistributionPage: React.FC = () => {
                   )}
                 </tbody>
               </table>
-            </div>
+            </TableRegion>
           </details>
           <details className="text-xs text-slate-600">
             <summary className="cursor-pointer">Persisted comparison evidence</summary>
@@ -621,6 +612,6 @@ export const PartitionDistributionPage: React.FC = () => {
           </details>
         </>
       )}
-    </main>
+    </div>
   );
 };

@@ -1,3 +1,4 @@
+import { TableRegion } from '../components/common/TableRegion';
 import { DatasetWorkflowNav } from '../components/dataset/DatasetWorkflowNav';
 import { CopyableId, formatDateTime } from '../components/common/ListPagination';
 import { SplitDistribution } from '../components/common/IntelligenceCharts';
@@ -226,7 +227,7 @@ export const DatasetDetailPage: React.FC = () => {
                 </span>
               </div>
 
-              <div className="data-preview-table overflow-x-auto border border-slate-200 rounded-lg">
+              <TableRegion label="Dataset preview" className="data-preview-table border border-slate-200 rounded-lg">
                 <table className="w-full text-left text-sm">
                   <thead className="sticky top-0 bg-slate-50 text-slate-600">
                     <tr>
@@ -250,7 +251,7 @@ export const DatasetDetailPage: React.FC = () => {
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableRegion>
             </div>
           )}
         </div>

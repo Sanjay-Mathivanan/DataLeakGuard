@@ -1,3 +1,4 @@
+import { TableRegion } from '../common/TableRegion';
 import { CountStack } from '../common/IntelligenceCharts';
 import React, { useMemo, useState } from 'react';
 import { Dataset } from '../../types';
@@ -147,7 +148,7 @@ export const FeatureProfiles: React.FC<{ dataset: Dataset }> = ({ dataset }) => 
         </label>
       </section>
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
+      <TableRegion label="Column profiles" className="rounded-lg border border-slate-200">
         <table className="w-full min-w-[900px] text-left text-xs">
           <thead className="bg-slate-50 text-slate-500">
             <tr>
@@ -290,7 +291,7 @@ export const FeatureProfiles: React.FC<{ dataset: Dataset }> = ({ dataset }) => 
             )}
           </tbody>
         </table>
-      </div>
+      </TableRegion>
       {filtered.length > PAGE_SIZE && (
         <nav aria-label="Feature profile pagination" className="flex items-center justify-between text-xs">
           <span className="text-slate-500">

@@ -78,6 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         />
       )}
       <aside
+        id="workspace-navigation"
         aria-label="Main navigation"
         className={`app-sidebar fixed inset-y-0 left-0 z-50 flex flex-col transition-[width,transform] duration-200 ease-out lg:visible lg:translate-x-0 ${
           compact ? 'w-[4.5rem]' : 'w-60'
@@ -147,6 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <NavLink
             to="/account"
             onClick={onClose}
+            aria-label="Settings"
             title={compact ? 'Settings' : undefined}
             className={({ isActive }) => `sidebar-link mb-2 flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm ${compact ? 'justify-center px-0' : ''} ${isActive ? 'is-active' : ''}`}
           >

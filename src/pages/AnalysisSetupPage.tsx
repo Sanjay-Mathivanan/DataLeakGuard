@@ -320,7 +320,7 @@ export const AnalysisSetupPage: React.FC = () => {
   }
 
   return (
-    <main className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-widest text-blue-700">Configuration · advisory suggestions</p>
@@ -686,6 +686,6 @@ export const AnalysisSetupPage: React.FC = () => {
         </div>
       </section>
 </>}]}/>
-    </main>
+    </div>
   );
 };

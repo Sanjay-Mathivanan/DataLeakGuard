@@ -1,3 +1,4 @@
+import { TableRegion } from '../components/common/TableRegion';
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { RecordActions } from '../components/common/RecordActions';
@@ -287,7 +288,7 @@ export const DatasetsPage: React.FC = () => {
         />
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-          <div className="overflow-x-auto">
+          <TableRegion label="Dataset inventory">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200">
                 <tr>
@@ -367,7 +368,7 @@ export const DatasetsPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableRegion>
           <ListPagination page={currentPage} pages={pageCount} total={filteredDatasets.length} onPage={setPage} />
         </div>
       )}

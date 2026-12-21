@@ -7,6 +7,7 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
+import { WorkspaceThemeProvider } from './context/WorkspaceTheme';
 
 import { DashboardLayout } from './layouts/DashboardLayout';
 
@@ -32,13 +33,13 @@ const AccountPage = lazy(() => import('./pages/AccountPage').then(m => ({ defaul
 
 // Loading fallback for lazy components
 const PageLoader = () => (
-  <div className="p-8 text-sm text-slate-500" role="status">Loading page…</div>
+  <div className="p-8 text-sm text-[var(--muted)]" role="status">Loading page…</div>
 );
 
 // Protected Route Guard (redirects unauthenticated users to /login)
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading } = useAuth();
-  if (isLoading) return <div className="p-8 text-sm text-slate-500">Checking session…</div>;
+  if (isLoading) return <div className="p-8 text-sm text-[var(--muted)]" role="status">Checking session…</div>;
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
@@ -48,7 +49,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 // Public Only Route Guard (redirects authenticated users to /dashboard)
 const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading } = useAuth();
-  if (isLoading) return <div className="p-8 text-sm text-slate-500">Checking session…</div>;
+  if (isLoading) return <div className="p-8 text-sm text-[var(--muted)]" role="status">Checking session…</div>;
   if (isAuthenticated) {
     return <Navigate to="/dashboard" replace />;
   }
@@ -62,6 +63,7 @@ const WithSuspense: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
 export default function App() {
   return (
+    <WorkspaceThemeProvider>
     <AuthProvider>
       <ToastProvider>
         <BrowserRouter>
@@ -119,5 +121,6 @@ export default function App() {
         </BrowserRouter>
       </ToastProvider>
     </AuthProvider>
+    </WorkspaceThemeProvider>
   );
 }

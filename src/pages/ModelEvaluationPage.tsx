@@ -1,3 +1,5 @@
+import { chartTooltip, chartTooltipText } from '../components/common/chartPresentation';
+import { TableRegion } from '../components/common/TableRegion';
 import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import { CopyableId, formatDateTime } from '../components/common/ListPagination';
 import React, { useState, useEffect, useRef } from 'react';
@@ -22,13 +24,13 @@ function ConfusionMatrixTable({ matrix, labels }: { matrix: number[][]; labels?:
   return <div className="mt-3">
     <p className="mb-2 text-xs text-slate-600">Rows are actual classes; columns are predicted classes. Values are recorded counts.</p>
     <p className="mb-2 text-xs text-slate-600">Class order: {names.join(', ')}</p>
-    <div className="max-w-full overflow-auto">
+    <TableRegion label="Recorded confusion matrix" className="max-w-full">
       <table className="w-auto border-separate border-spacing-1 text-xs">
         <caption className="sr-only">Recorded confusion matrix by class index</caption>
         <thead><tr><th scope="col" className="p-2">Actual ↓ / Predicted →</th>{matrix.map((_, column) => <th scope="col" key={column} className="p-2">Class {column}</th>)}</tr></thead>
         <tbody>{matrix.map((row, rowIndex) => <tr key={rowIndex}><th scope="row" className="p-2 text-left">Class {rowIndex}</th>{row.map((value, columnIndex) => <td key={columnIndex} aria-label={`Actual class ${rowIndex}, predicted class ${columnIndex}: ${value}`} className="min-w-14 rounded p-2 text-center font-semibold tabular-nums" style={{ backgroundColor: `color-mix(in srgb, var(--chart-series-one) ${Math.round(value / maximum * 55 + 8)}%, var(--surface))` }}>{value.toLocaleString()}</td>)}</tr>)}</tbody>
       </table>
-    </div>
+    </TableRegion>
   </div>;
 }
 
@@ -51,7 +53,7 @@ function RegressionDiagnostics({ metrics }: { metrics: Record<string, unknown> }
       <ResponsiveContainer width="100%" height="90%"><ScatterChart margin={{ top: 8, right: 16, bottom: 18, left: 4 }}>
         <CartesianGrid stroke="var(--line)" /><XAxis type="number" dataKey="actual" name="Actual" tick={{ fill: 'var(--muted)', fontSize: 10 }} label={{ value: 'Actual', position: 'insideBottom', fill: 'var(--muted)' }} />
         <YAxis type="number" dataKey="predicted" name="Predicted" tick={{ fill: 'var(--muted)', fontSize: 10 }} label={{ value: 'Predicted', angle: -90, position: 'insideLeft', fill: 'var(--muted)' }} />
-        <Tooltip cursor={{ strokeDasharray: '3 3' }} /><Scatter data={points} fill="var(--chart-series-one)" />
+        <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} cursor={{ strokeDasharray: '3 3' }} /><Scatter isAnimationActive={false} data={points} fill="var(--chart-series-one)" />
       </ScatterChart></ResponsiveContainer>
     </figure>
     <figure className="h-64 rounded-lg border border-[var(--line)] p-3">
@@ -59,7 +61,7 @@ function RegressionDiagnostics({ metrics }: { metrics: Record<string, unknown> }
       <ResponsiveContainer width="100%" height="90%"><ScatterChart margin={{ top: 8, right: 16, bottom: 18, left: 4 }}>
         <CartesianGrid stroke="var(--line)" /><XAxis type="number" dataKey="predicted" name="Predicted" tick={{ fill: 'var(--muted)', fontSize: 10 }} label={{ value: 'Predicted', position: 'insideBottom', fill: 'var(--muted)' }} />
         <YAxis type="number" dataKey="residual" name="Residual" tick={{ fill: 'var(--muted)', fontSize: 10 }} label={{ value: 'Residual', angle: -90, position: 'insideLeft', fill: 'var(--muted)' }} />
-        <ReferenceLine y={0} stroke="var(--muted)" strokeDasharray="3 3" /><Tooltip cursor={{ strokeDasharray: '3 3' }} /><Scatter data={points} fill="var(--chart-series-two)" />
+        <ReferenceLine y={0} stroke="var(--muted)" strokeDasharray="3 3" /><Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} cursor={{ strokeDasharray: '3 3' }} /><Scatter isAnimationActive={false} data={points} fill="var(--chart-series-two)" />
       </ScatterChart></ResponsiveContainer>
     </figure>
   </div>;
@@ -809,7 +811,7 @@ const ModelEvaluationWorkspace: React.FC = () => {
         {loading ? (
           <TableSkeleton rows={4} />
         ) : (
-          <div className="overflow-x-auto">
+          <TableRegion label="Evaluation history">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 font-mono uppercase tracking-wider border-b border-slate-200">
                 <tr>
@@ -884,7 +886,7 @@ const ModelEvaluationWorkspace: React.FC = () => {
                         {metricEntries.length ? <dl className="mt-3 grid gap-2 sm:grid-cols-3">{metricEntries.map(([metric, value]) => <div key={metric} className="rounded border border-[var(--line)] p-2"><dt className="text-xs capitalize text-slate-600">{metric.replaceAll('_', ' ')}</dt><dd className="mt-1 font-mono font-semibold">{value.toLocaleString(undefined, { maximumFractionDigits: 6 })}</dd></div>)}</dl> : <p className="mt-3 text-xs text-slate-600">No scalar metric values are present in this completed record.</p>}
                         {Array.isArray(evaluation.metrics?.confusionMatrix) && <ConfusionMatrixTable matrix={evaluation.metrics.confusionMatrix as number[][]} labels={Array.isArray(evaluation.metrics.classLabels) ? evaluation.metrics.classLabels as string[] : undefined} />}
                         {evaluation.metrics.taskType === 'classification' && evaluation.metrics.perClassMetrics
-                          && <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-xs">
+                          && <TableRegion label="Per-class evaluation metrics" className="mt-3"><table className="w-full text-left text-xs">
                             <caption className="mb-2 text-left font-semibold">Per-class metrics from recorded evaluation</caption>
                             <thead><tr>{['Class', 'Support', 'Precision', 'Recall', 'F1'].map(label => <th key={label} className="border-b border-[var(--line)] p-2">{label}</th>)}</tr></thead>
                             <tbody>{Object.entries(evaluation.metrics.perClassMetrics as Record<string, Record<string, unknown>>).map(([label, values]) =>
@@ -892,7 +894,7 @@ const ModelEvaluationWorkspace: React.FC = () => {
                                 {['support', 'precision', 'recall', 'f1'].map(key => <td key={key} className="border-b border-[var(--line)] p-2 tabular-nums">
                                   {typeof values[key] === 'number' ? Number(values[key]).toLocaleString(undefined, { maximumFractionDigits: 5 }) : 'Unavailable'}
                                 </td>)}</tr>)}</tbody>
-                          </table></div>}
+                          </table></TableRegion>}
                         {evaluation.metrics.taskType === 'regression' && <RegressionDiagnostics metrics={evaluation.metrics as Record<string, unknown>} />}
                         <details className="mt-3"><summary className="cursor-pointer text-xs text-[var(--accent-ink)]">Technical metric payload</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{JSON.stringify(evaluation.metrics, null, 2)}</pre></details>
                       </details>
@@ -902,7 +904,7 @@ const ModelEvaluationWorkspace: React.FC = () => {
                 )}
               </tbody>
             </table>
-          </div>
+          </TableRegion>
         )}
       </div>
 

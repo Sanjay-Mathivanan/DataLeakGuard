@@ -1,3 +1,4 @@
+import { chartTooltip, chartTooltipText } from '../components/common/chartPresentation';
 import { formatDateTime } from '../components/common/ListPagination';
 import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -43,7 +44,7 @@ function OutputTensorView({ output }: { output: unknown }) {
       <div className="flex flex-wrap justify-between gap-2 text-xs"><strong className="break-all">{tensor.name}</strong><span>{tensor.dtype} · shape [{tensor.shape.join(', ')}] · {tensor.values.length} values</span></div>
       {numeric && <div role="img" aria-label={`${tensor.name} raw output tensor values by flat index`} className="mt-2 h-40">
         <ResponsiveContainer width="100%" height="100%"><BarChart data={tensor.values.map((value, index) => ({ index, value }))} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
-          <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" /><XAxis dataKey="index" tick={{ fill: 'var(--muted)', fontSize: 10 }} /><YAxis tick={{ fill: 'var(--muted)', fontSize: 10 }} /><Tooltip formatter={value => String(value)} /><Bar dataKey="value" fill="var(--chart-series-one)" />
+          <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" /><XAxis dataKey="index" tick={{ fill: 'var(--muted)', fontSize: 10 }} /><YAxis tick={{ fill: 'var(--muted)', fontSize: 10 }} /><Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} formatter={value => String(value)} /><Bar isAnimationActive={false} dataKey="value" fill="var(--chart-series-one)" />
         </BarChart></ResponsiveContainer>
       </div>}
       <details className="mt-2"><summary className="cursor-pointer text-xs text-[var(--accent-ink)]">{tensor.values.length > 64 ? 'Inspect first 64 of recorded flat values' : 'Inspect recorded flat values'}</summary><pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded bg-[var(--surface-soft)] p-2 text-xs text-[var(--ink)]">{JSON.stringify(tensor.values.slice(0, 64))}</pre></details>

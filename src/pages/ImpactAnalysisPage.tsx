@@ -1,3 +1,5 @@
+import { chartTooltip, chartTooltipText } from '../components/common/chartPresentation';
+import { TableRegion } from '../components/common/TableRegion';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -86,7 +88,7 @@ function Section({ title, description, children }: { title: string; description?
 }
 
 function EvidenceTable({ rows }: { rows: Array<{ label: string; before: unknown; after: unknown; suffix?: string }> }) {
-  return <div className="overflow-x-auto rounded-lg border border-[var(--line)]">
+  return <TableRegion label="Evidence summary" className="rounded-lg border border-[var(--line)]">
     <table className="w-full min-w-[32rem] text-left text-sm">
       <thead className="bg-[var(--surface-soft)] text-xs text-[var(--muted)]"><tr>
         <th className="px-3 py-2 font-medium">Measure</th><th className="px-3 py-2 font-medium">Original</th><th className="px-3 py-2 font-medium">Selected artifact</th>
@@ -97,7 +99,7 @@ function EvidenceTable({ rows }: { rows: Array<{ label: string; before: unknown;
         <td className="px-3 py-2"><EvidenceValue evidence={row.after} suffix={row.suffix} /></td>
       </tr>)}</tbody>
     </table>
-  </div>;
+  </TableRegion>;
 }
 
 function PartitionChart({ title, counts }: { title: string; counts: unknown }) {
@@ -128,13 +130,13 @@ function ConfusionMatrix({ metrics }: { metrics: Record<string, unknown> }) {
   const labelsRaw = metrics.classLabels ?? metrics.class_labels;
   const labels = Array.isArray(labelsRaw) && labelsRaw.length === matrix.length
     ? labelsRaw.map(String) : matrix.map((_, index) => `Class ${index + 1}`);
-  return <div className="mt-4 overflow-x-auto">
+  return <TableRegion label="Recorded confusion matrix" className="mt-4">
     <p className="mb-2 text-xs text-[var(--muted)]">Recorded confusion matrix · rows are actual classes; columns are predicted classes.</p>
     <table className="w-auto border-separate border-spacing-1 text-xs"><caption className="sr-only">Recorded classification confusion matrix</caption>
       <thead><tr><th className="p-2">Actual / Predicted</th>{labels.map(label => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
       <tbody>{matrix.map((row, index) => <tr key={index}><th scope="row" className="p-2 text-left">{labels[index]}</th>{(row as number[]).map((count, column) => <td key={column} className="rounded bg-[var(--surface-soft)] p-2 text-center font-mono tabular-nums">{count.toLocaleString()}</td>)}</tr>)}</tbody>
     </table>
-  </div>;
+  </TableRegion>;
 }
 
 function EvaluationMetrics({ evaluation, label }: { evaluation: ModelEvaluation | undefined; label: string }) {
@@ -159,10 +161,10 @@ function EvaluationMetrics({ evaluation, label }: { evaluation: ModelEvaluation 
       {values.length > 0 ? <dl className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{values.map(([name, value]) => <div key={name} className="rounded-md bg-[var(--surface-soft)] p-2">
         <dt className="text-xs capitalize text-[var(--muted)]">{labelize(name)}</dt><dd className="mt-1 font-mono text-sm tabular-nums">{Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 })}</dd>
       </div>)}</dl> : <p className="mt-3 text-sm text-[var(--muted)]">No numeric metric values were recorded.</p>}
-      {record(metrics.perClassMetrics ?? metrics.per_class_metrics) && Object.keys(record(metrics.perClassMetrics ?? metrics.per_class_metrics)).length > 0 && <div className="mt-4 overflow-x-auto">
+      {record(metrics.perClassMetrics ?? metrics.per_class_metrics) && Object.keys(record(metrics.perClassMetrics ?? metrics.per_class_metrics)).length > 0 && <TableRegion label="Per-class metrics" className="mt-4">
         <h4 className="mb-2 text-xs font-semibold">Per-class metrics</h4>
         <table className="w-full min-w-[28rem] text-left text-xs"><thead className="bg-[var(--surface-soft)]"><tr><th className="p-2">Class</th><th className="p-2">Precision</th><th className="p-2">Recall</th><th className="p-2">F1</th><th className="p-2">Support</th></tr></thead><tbody className="divide-y divide-[var(--line)]">{objectEntries(metrics.perClassMetrics ?? metrics.per_class_metrics).map(([className, values]) => <tr key={className}><th className="p-2">{className}</th>{['precision', 'recall', 'f1', 'support'].map(metric => <td key={metric} className="p-2 tabular-nums">{safeNumber(valueAt(values, metric))?.toLocaleString(undefined, { maximumFractionDigits: 4 }) ?? 'Unavailable'}</td>)}</tr>)}</tbody></table>
-      </div>}
+      </TableRegion>}
       <ConfusionMatrix metrics={metrics} />
     </>}
   </article>;
@@ -511,7 +513,7 @@ export function ImpactAnalysisPage() {
       </Section>
       <Section title="Findings by detector" description="Persisted findings and independent before/after scan evidence are separate measures.">
         <div className="grid gap-4 lg:grid-cols-2">
-        <div className="min-w-0 overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]">
+        <TableRegion label="Detector comparison" className="min-w-0 rounded-lg border border-[var(--line)] bg-[var(--surface)]">
           <table className="w-full min-w-[760px] text-left text-xs">
             <thead className="bg-[var(--surface-soft)] text-[var(--muted)]">
               <tr>
@@ -547,7 +549,7 @@ export function ImpactAnalysisPage() {
               )) : <tr><td colSpan={7} className="p-4 text-center text-[var(--muted)]">Detector evidence is unavailable for this scope.</td></tr>}
             </tbody>
           </table>
-        </div>
+        </TableRegion>
           <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-4">
             <h3 className="text-sm font-semibold">Persisted findings by severity</h3>
             {Object.keys(bySeverity).length ? <dl className="mt-3 space-y-2">{objectEntries(bySeverity).map(([severity, count]) => <div key={severity} className="flex justify-between gap-3 text-sm"><dt className="capitalize">{labelize(severity)}</dt><dd className="font-mono tabular-nums">{safeNumber(count)?.toLocaleString() ?? 'Unavailable'}</dd></div>)}</dl> : <p className="mt-2 text-sm text-[var(--muted)]">Severity evidence is unavailable.</p>}
@@ -559,9 +561,9 @@ export function ImpactAnalysisPage() {
             <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
             <XAxis dataKey="detector" tick={{ fill: 'var(--muted)', fontSize: 10 }} interval={0} angle={-12} textAnchor="end" height={52} />
             <YAxis allowDecimals={false} tick={{ fill: 'var(--muted)', fontSize: 10 }} />
-            <Tooltip />
-            <Bar dataKey="before" name="Original scan" fill="var(--chart-series-one)" radius={[3, 3, 0, 0]} />
-            <Bar dataKey="after" name="Repaired scan" fill="var(--chart-series-two)" radius={[3, 3, 0, 0]} />
+            <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} />
+            <Bar isAnimationActive={false} dataKey="before" name="Original scan" fill="var(--chart-series-one)" radius={[3, 3, 0, 0]} />
+            <Bar isAnimationActive={false} dataKey="after" name="Repaired scan" fill="var(--chart-series-two)" radius={[3, 3, 0, 0]} />
           </BarChart></ResponsiveContainer>
         </figure>}
         <p className="text-xs text-[var(--muted)]">Recorded workflow resolution is not independent verification. Inapplicable, unmatched and unavailable detector results are not classified as resolved; zero supported findings does not certify the dataset as leakage-free.</p>
@@ -654,7 +656,7 @@ export function ImpactAnalysisPage() {
               <MetricCard label="Corrected matched coverage" value={safeNumber(valueAt(matchedEvidence, 'corrected_population_coverage')) === undefined ? undefined : `${(Number(valueAt(matchedEvidence, 'corrected_population_coverage')) * 100).toFixed(1)}%`} />
               <MetricCard label="Matched evidence status" value={String(valueAt(matchedEvidence, 'status') ?? 'Unavailable')} />
             </div>}
-            {valueAt(matchedEvidence, 'status') === 'verified' && <div className="overflow-x-auto rounded-lg border border-[var(--line)]">
+            {valueAt(matchedEvidence, 'status') === 'verified' && <TableRegion label="Matched-record metrics" className="rounded-lg border border-[var(--line)]">
               <table className="w-full min-w-[32rem] text-left text-xs">
                 <caption className="p-3 text-left font-semibold">Metrics recomputed on the verified matched subset only</caption>
                 <thead className="bg-[var(--surface-soft)]"><tr><th className="p-2">Metric</th><th className="p-2">Baseline matched subset</th><th className="p-2">Corrected matched subset</th></tr></thead>
@@ -668,7 +670,7 @@ export function ImpactAnalysisPage() {
                     <td className="p-2 font-mono">{safeNumber(valueAt(valueAt(matchedEvidence, 'corrected_metrics'), key))?.toLocaleString(undefined, { maximumFractionDigits: 6 }) ?? 'Unavailable'}</td>
                   </tr>)}</tbody>
               </table>
-            </div>}
+            </TableRegion>}
             {valueAt(comparisonCompatibility, 'status') === 'COMPARABLE' && Object.keys(deltas).length > 0
               ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{Object.entries(deltas).map(([metric, delta]) => {
                 const assessment = record(valueAt(matchedEvidence, 'metric_performance'));
@@ -715,7 +717,7 @@ export function ImpactAnalysisPage() {
     reportScope.set('corrected_evaluation_id', correctedId);
     reportScope.set('comparison_mode', comparisonMode);
   }
-  return <main className="page-content min-w-0 space-y-5">
+  return <div className="page-content min-w-0 space-y-5">
     <header className="page-heading flex-wrap">
       <div><p className="text-xs font-semibold uppercase tracking-[.14em] text-[var(--accent-ink)]">Evidence-driven assurance</p><h1>Impact analysis</h1><p>Inspect verified artifact changes, leakage findings and compatible model evaluation evidence.</p></div>
       <Link className="button-secondary" to={`/reports${reportScope.size ? `?${reportScope.toString()}` : ''}`}>Evidence reports</Link>
@@ -752,5 +754,5 @@ export function ImpactAnalysisPage() {
         {analysis ? activeTabContent() : !scopeLoading && !analysisLoading && <div className="state-panel">Impact evidence is unavailable for this scope. Select another dataset or artifact, or retry the request.</div>}
       </div>
     </>}
-  </main>;
+  </div>;
 }

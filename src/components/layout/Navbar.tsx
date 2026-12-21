@@ -6,12 +6,13 @@ import { useNavigate } from 'react-router-dom';
 import { ApiNotification, getNotifications, markAllNotificationsRead, markNotificationRead } from '../../services/api';
 
 interface NavbarProps {
+  sidebarOpen: boolean;
   onToggleSidebar: () => void;
   dark: boolean;
   onToggleTheme: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, dark, onToggleTheme }) => {
+export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, sidebarOpen, dark, onToggleTheme }) => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [showSearch, setShowSearch] = useState(false);
@@ -157,6 +158,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebar, dark, onToggleT
             onClick={onToggleSidebar}
             className="icon-button workspace-mobile-trigger lg:hidden"
             id="workspace-menu-trigger"
+            aria-expanded={sidebarOpen}
+            aria-controls="workspace-navigation"
             aria-label="Open navigation"
           >
             <Menu className="w-5 h-5" />

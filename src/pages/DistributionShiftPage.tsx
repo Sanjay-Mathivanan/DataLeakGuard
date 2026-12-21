@@ -1,3 +1,5 @@
+import { chartTooltip, chartTooltipText, chartTick } from '../components/common/chartPresentation';
+import { TableRegion } from '../components/common/TableRegion';
 import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -47,21 +49,21 @@ export const DistributionComparisonControls: React.FC<{
   onComparisonChange,
   onCompare,
 }) => (
-  <section aria-label="Create distribution comparison" className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-    <label className="min-w-56 flex-1 text-xs font-medium text-slate-700">
+  <section aria-label="Create distribution comparison" className="workspace-comparison-setup panel">
+    <label className="text-sm font-medium text-slate-700">
       Reference dataset
       <select aria-label="Reference dataset" value={referenceId}
         onChange={(event) => onReferenceChange(event.target.value)}
-        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        className="workspace-select mt-1 w-full">
         <option value="">Select a reference dataset</option>
         {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
       </select>
     </label>
-    <label className="min-w-56 flex-1 text-xs font-medium text-slate-700">
+    <label className="text-sm font-medium text-slate-700">
       Comparison dataset
       <select aria-label="Comparison dataset" value={comparisonId}
         onChange={(event) => onComparisonChange(event.target.value)}
-        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        className="workspace-select mt-1 w-full">
         <option value="">Select a comparison dataset</option>
         {datasets.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name}</option>)}
       </select>
@@ -69,10 +71,10 @@ export const DistributionComparisonControls: React.FC<{
     <button type="button"
       disabled={!referenceId || !comparisonId || referenceId === comparisonId || isComparing}
       onClick={onCompare}
-      className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">
+      className="button-primary">
       {isComparing ? 'Comparing…' : 'Compare datasets'}
     </button>
-    <p className="basis-full text-xs text-slate-500">
+    <p className="col-span-full text-sm text-[var(--muted)]">
       Comparisons use the selected datasets’ current registered source files. Missing or incompatible features remain unavailable.
     </p>
   </section>
@@ -230,14 +232,9 @@ export const DistributionShiftPage: React.FC = () => {
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <header className="page-heading">
         <div>
-          <span className="text-xs font-mono text-blue-700 uppercase tracking-wider font-semibold">
-            Recorded comparison
-          </span>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1">
-            Distribution Comparison
-          </h1>
+          <h1>Distribution shift</h1>
           <p className="text-xs text-slate-500 mt-1">
             Review the selected feature measurements. Missing, incompatible, unsupported, and insufficient metrics remain explicitly unavailable.
           </p>
@@ -246,12 +243,12 @@ export const DistributionShiftPage: React.FC = () => {
         <div className="flex items-center gap-2">
           <StatusBadge status={shiftData.shiftLevel} />
         </div>
-      </div>
+      </header>
 
       {comparisonControls}
       {errorMessage && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{errorMessage}</p>}
 
-      <div className="p-5 rounded-xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
+      <div className="panel flex flex-col justify-between gap-4 md:flex-row md:items-center">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
             {shiftData.featureShifts.filter((feature) => feature.driftScore !== null).length.toLocaleString()} measured feature metrics
@@ -269,7 +266,7 @@ export const DistributionShiftPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-4 shrink-0 bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-xs">
+        <div className="flex flex-wrap items-center gap-4 bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-xs">
           <div>
             <span className="text-slate-500 block text-[10px]">Wasserstein Dist</span>
                 <span className="font-bold text-slate-800 tabular-nums">{shiftData.wassersteinDistance == null ? 'Not measured' : shiftData.wassersteinDistance.toFixed(3)}</span>
@@ -308,14 +305,14 @@ export const DistributionShiftPage: React.FC = () => {
       <WorkspaceViews label="Comparison views" views={[
 {title: "Charts", content: <>
       {/* Comparison Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="min-w-0">
         {/* Chart 1: Feature Shift Scores (PSI) */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-xs">
-          <div className="flex items-center justify-between">
+        <div className="panel space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900">
+              <h2 className="font-semibold text-[var(--ink)]">
                 Numeric Feature PSI
-              </h3>
+              </h2>
               <p className="text-xs text-slate-500">
                 Persisted numeric PSI by column. No threshold classification is configured.
               </p>
@@ -330,13 +327,13 @@ export const DistributionShiftPage: React.FC = () => {
           ) : <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={featureData} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="name" stroke="#64748b" fontSize={11} angle={-20} textAnchor="end" />
-                <YAxis stroke="#64748b" fontSize={11} domain={[0, 'auto']} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', color: '#0f172a', borderRadius: '8px', fontSize: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" />
+                <XAxis dataKey="name" stroke="var(--muted)" tick={chartTick} angle={-20} textAnchor="end" />
+                <YAxis stroke="var(--muted)" tick={chartTick} domain={[0, 'auto']} />
+                <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText}
+                  formatter={(value) => [value, 'Population Stability Index']}
                 />
-                <Bar dataKey="psi" fill="#0f766e" radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="psi" fill="var(--chart-series-one)" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>}
@@ -355,7 +352,7 @@ export const DistributionShiftPage: React.FC = () => {
           <span className="text-xs text-slate-500 font-mono">{shiftData.featureShifts.length} columns</span>
         </div>
 
-        <div className="overflow-x-auto">
+        <TableRegion label="Feature distribution measurements">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-500 font-mono uppercase tracking-wider border-b border-slate-200">
               <tr>
@@ -390,7 +387,7 @@ export const DistributionShiftPage: React.FC = () => {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableRegion>
       </div>
 </>},
 {title: "History", content: <>

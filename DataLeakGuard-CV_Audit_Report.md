@@ -1388,3 +1388,7 @@ Regression coverage now independently checks five-bin PSI for the synthetic 1–
 ## Universal comparison integration audit — December 11, 2026
 
 Added source-root containment to original dataset path resolution and tested traversal, absolute path and sibling-prefix rejection. Symlink runtime verification was skipped because Windows denied symlink creation (WinError 1314). Partition comparisons now report count and denominator-scoped percentages and reject ambiguous stringified typed labels. Report HTML escaping and CSV formula handling have regression coverage. Local 10,000-row/eight-column medians were 0.0373s for Distribution Shift and 0.1408s for Partition Comparison; these are service timings, not SLAs. Task semantics, typed tokens, mounted UI, broad symlink/resource attacks and positive membership qualification remain incomplete. Overall readiness PARTIALLY READY.
+
+## Frontend presentation audit update — December 12, 2026
+
+Shared theme, shell, confirmation, feedback, table-region, and chart presentation refinements were implemented without changing scientific or API behavior. Frontend suite: **153 passed, 0 failed, 0 skipped**; TypeScript/build and whitespace diff check passed. Impeccable detector reports one intentional Instrument Sans warning. Browser E2E was explicitly excluded; pixel-level responsiveness, rendered contrast, and runtime accessibility remain NOT RUN. Overall readiness stays PARTIALLY READY. See the dated implementation record for route-level disposition and manual verification steps.

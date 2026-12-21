@@ -54,33 +54,27 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   return (
     <ToastContext.Provider value={{ toast, success, warning, error, info }}>
       {children}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-md w-full pointer-events-none p-2">
+      <div className="workspace-toasts pointer-events-none fixed z-50 flex flex-col gap-2">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-lg border shadow-xl transition-all duration-200 backdrop-blur-md ${
-              t.type === 'success'
-                ? 'bg-emerald-50/95 border-emerald-300 text-emerald-950'
-                : t.type === 'warning'
-                ? 'bg-amber-50/95 border-amber-300 text-amber-950'
-                : t.type === 'error'
-                ? 'bg-rose-50/95 border-rose-300 text-rose-950'
-                : 'bg-white/95 border-slate-200 text-slate-900 shadow-md'
-            }`}
+            className="workspace-toast pointer-events-auto flex items-start gap-3"
+            data-tone={t.type}
           >
-            <div className="shrink-0 mt-0.5">
-              {t.type === 'success' && <CheckCircle2 className="w-4 h-4 text-emerald-600" />}
-              {t.type === 'warning' && <AlertTriangle className="w-4 h-4 text-amber-600" />}
-              {t.type === 'error' && <AlertCircle className="w-4 h-4 text-rose-600" />}
-              {t.type === 'info' && <Info className="w-4 h-4 text-teal-700" />}
+            <div className="toast-icon mt-0.5 shrink-0" aria-hidden="true">
+              {t.type === 'success' && <CheckCircle2 size={18} />}
+              {t.type === 'warning' && <AlertTriangle size={18} />}
+              {t.type === 'error' && <AlertCircle size={18} />}
+              {t.type === 'info' && <Info size={18} />}
             </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-semibold leading-tight">{t.title}</p>
-              {t.message && <p className="text-xs mt-1 opacity-90 leading-normal">{t.message}</p>}
+            <div className="min-w-0 flex-1" role={t.type === 'error' ? 'alert' : 'status'}>
+              <p className="text-sm font-semibold leading-tight">{t.title}</p>
+              {t.message && <p className="mt-1 text-sm leading-normal text-[var(--muted)]">{t.message}</p>}
             </div>
             <button
+              type="button"
               onClick={() => removeToast(t.id)}
-              className="shrink-0 text-slate-400 hover:text-slate-600 transition-colors p-1"
+              className="icon-button shrink-0"
               aria-label="Close notification"
             >
               <X className="w-3.5 h-3.5" />

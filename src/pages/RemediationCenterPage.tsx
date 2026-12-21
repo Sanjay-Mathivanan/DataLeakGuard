@@ -1179,7 +1179,7 @@ export const RemediationCenterPage: React.FC = () => {
   const unclassifiedCount = Math.max(0, datasetSummary.total - knownCount);
 
   return (
-    <main className="mx-auto max-w-7xl space-y-5">
+    <div className="mx-auto max-w-7xl space-y-5">
       <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-widest text-blue-700">Repair findings</p>
@@ -1624,7 +1624,7 @@ export const RemediationCenterPage: React.FC = () => {
         </button>
         <button type="button" onClick={() => navigate(`/datasets/${id}`)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Back to dataset</button>
       </div>
-    </main>
+    </div>
   );
 };
 

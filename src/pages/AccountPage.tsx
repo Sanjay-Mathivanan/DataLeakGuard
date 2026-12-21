@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { changePassword, getAccountHistory, getDatasets, getModels } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useWorkspaceTheme } from '../context/WorkspaceTheme';
 import { formatDateTime, ListPagination, shortIdentifier } from '../components/common/ListPagination';
 
 export const AccountPage: React.FC = () => {
@@ -17,25 +18,8 @@ export const AccountPage: React.FC = () => {
   const [message, setMessage] = useState('');
   const [saving, setSaving] = useState(false);
   const [activityPage, setActivityPage] = useState(1);
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try { return window.localStorage.getItem('dlcv.workspace.theme') === 'dark' ? 'dark' : 'light'; }
-    catch { return 'light'; }
-  });
+  const { theme, changeTheme } = useWorkspaceTheme();
   const activityPageSize = 10;
-
-  const changeTheme = (next: 'light' | 'dark') => {
-    setTheme(next);
-    window.dispatchEvent(new CustomEvent('dlcv:theme-change', { detail: next }));
-  };
-
-  useEffect(() => {
-    const onThemeChange = (event: Event) => {
-      const next = (event as CustomEvent<unknown>).detail;
-      if (next === 'light' || next === 'dark') setTheme(next);
-    };
-    window.addEventListener('dlcv:theme-change', onThemeChange);
-    return () => window.removeEventListener('dlcv:theme-change', onThemeChange);
-  }, []);
 
   useEffect(() => {
     if (!user) return;

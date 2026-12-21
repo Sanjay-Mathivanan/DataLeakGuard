@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { TableRegion } from '../common/TableRegion';
 import { CheckCircle2, Download, LoaderCircle, WandSparkles } from 'lucide-react';
 import {
   downloadOperationOutput,
@@ -207,7 +208,7 @@ export const TrainOnlyImputationPanel: React.FC<{ dataset: Dataset }> = ({ datas
               The persisted dataset profile reports no missing values.
             </p>
           ) : (
-            <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200">
+            <TableRegion label="Missing-value strategy by column" className="mt-3 rounded-lg border border-slate-200">
               <table className="w-full min-w-[620px] text-left text-xs">
                 <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
                   <tr><th className="px-3 py-2">Column</th><th className="px-3 py-2">Missing</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Strategy</th><th className="px-3 py-2">Constant</th></tr>
@@ -280,7 +281,7 @@ export const TrainOnlyImputationPanel: React.FC<{ dataset: Dataset }> = ({ datas
                   })}
                 </tbody>
               </table>
-            </div>
+            </TableRegion>
           )}
           <button
             type="button"

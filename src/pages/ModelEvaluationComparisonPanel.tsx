@@ -1,3 +1,4 @@
+import { chartTooltip, chartTooltipText } from '../components/common/chartPresentation';
 import React from 'react';
 import type { ModelEvaluation, ModelEvaluationComparison } from '../types';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -11,8 +12,8 @@ function MetricComparisonChart({ name, baseline, corrected }: { name: string; ba
         <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
         <XAxis type="number" tick={{ fill: 'var(--muted)', fontSize: 10 }} />
         <YAxis type="category" dataKey="run" width={96} tick={{ fill: 'var(--muted)', fontSize: 10 }} />
-        <Tooltip formatter={(value) => typeof value === 'number' ? value.toPrecision(5) : String(value)} />
-        <Bar dataKey="value" fill="var(--chart-series-one)" radius={[0, 4, 4, 0]} />
+        <Tooltip contentStyle={chartTooltip} itemStyle={chartTooltipText} labelStyle={chartTooltipText} formatter={(value) => typeof value === 'number' ? value.toPrecision(5) : String(value)} />
+        <Bar isAnimationActive={false} dataKey="value" fill="var(--chart-series-one)" radius={[0, 4, 4, 0]} />
       </BarChart>
     </ResponsiveContainer>
   </figure>;

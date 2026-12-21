@@ -1,3 +1,4 @@
+import { TableRegion } from '../components/common/TableRegion';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -302,7 +303,7 @@ export const ReportsPage: React.FC = () => {
         <TableSkeleton rows={3} />
       ) : (
         <div className="overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--surface)] shadow-xs">
-          <div className="w-full overflow-x-auto">
+          <TableRegion label="Saved reports" className="w-full">
             <table className="w-full table-fixed text-left text-sm"><caption className="sr-only">Saved reports matching the current search</caption>
               <thead className="bg-slate-50 text-slate-500 font-mono uppercase tracking-wider border-b border-slate-200">
                 <tr>
@@ -359,7 +360,7 @@ export const ReportsPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableRegion>
           <ListPagination page={currentPage} pages={pageCount} total={visibleReports.length} onPage={setPage} />
         </div>
       )}

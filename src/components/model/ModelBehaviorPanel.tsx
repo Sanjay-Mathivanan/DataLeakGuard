@@ -1,5 +1,6 @@
 import { formatDateTime } from '../common/ListPagination';
 import { WorkspaceViews } from '../common/WorkspaceViews';
+import { TableRegion } from '../common/TableRegion';
 import React, { useEffect, useState } from 'react';
 import {
   getModelBehaviorRecords, runModelBehavior, ModelBehaviorAction, ModelBehaviorPayload,
@@ -204,7 +205,7 @@ export const ModelBehaviorPanel: React.FC<{ model: Model; models: Model[]; fileV
       <dl className="mt-2 grid gap-2 sm:grid-cols-3">{dimensions((result ?? latest)!).map(([label, value]) =>
         <div key={label}><dt className="text-xs text-slate-600">{label}</dt><dd>{value == null ? 'Not reported' : status(String(value))}</dd></div>)}
       </dl>
-      {Array.isArray((result ?? latest)!.data.vector_results) && <div className="mt-4 overflow-x-auto">
+      {Array.isArray((result ?? latest)!.data.vector_results) && <TableRegion label="Recorded per-vector comparison" className="mt-4">
         <table className="w-full min-w-[36rem] text-left text-xs">
           <caption className="mb-2 text-left font-semibold">Recorded per-vector comparison</caption>
           <thead className="border-b border-[var(--line)] text-slate-600"><tr><th className="p-2">Vector</th><th className="p-2">Status</th><th className="p-2">Golden max absolute delta</th><th className="p-2">Behavior max absolute delta</th></tr></thead>
@@ -216,7 +217,7 @@ export const ModelBehaviorPanel: React.FC<{ model: Model; models: Model[]; fileV
           })}</tbody>
         </table>
         <p className="mt-2 text-xs text-slate-600">The stored behavior-check contract includes per-vector match status and deviation metrics, but does not return paired expected/observed tensors in this result.</p>
-      </div>}
+      </TableRegion>}
       <EvidenceDetails title="Raw operation result" value={result ?? latest} />
     </section>}
     {(view === 3 || view === 4) && baselines.find(b => b.id === baseline) && <EvidenceDetails title="Fingerprint details and reference outputs" value={baselines.find(b => b.id === baseline)} />}

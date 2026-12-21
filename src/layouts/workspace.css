@@ -1,33 +1,4 @@
-/* The palette lives on the signed-in shell, not html/body or auth surfaces. */
-.app-shell {
-  color-scheme: light;
-  --canvas: #f4f5fa;
-  --surface: #fff;
-  --surface-soft: #f7f8fc;
-  --surface-hover: #eceffa;
-  --ink: #161b30;
-  --muted: #58627a;
-  --line: #dde2ee;
-  --brand: #4946b7;
-  --brand-hover: #393693;
-  --accent-ink: #413ba5;
-  --accent-soft: #eae9fd;
-  --focus: #7b6cdd;
-  --error-ink: #9f261f;
-  --error-surface: #fff1ef;
-  --error-border: #f2bcb5;
-  --depth: 0 1px 2px #232b4510, 0 3px 12px #232b4508;
-  --popup-depth: 0 14px 40px #232b4526;
-  --chart-series-one: #625acb;
-  --chart-series-two: #ab8de5;
-  --chart-series-three: #657a9d;
-  --chart-series-four: #97a7bc;
-  --chart-open: #b45309;
-  --chart-resolved: #15803d;
-  color: var(--ink);
-}
-
-.app-shell[data-workspace-theme="dark"] {
+.workspace-theme[data-workspace-theme="dark"] {
   color-scheme: dark;
   --canvas: #101321;
   --surface: #181d30;
@@ -38,9 +9,15 @@
   --line: #343d57;
   --brand: #aaa3ff;
   --brand-hover: #c1bcff;
+  --on-brand: #14162c;
   --accent-ink: #c4bdff;
   --accent-soft: #302a55;
   --focus: #aaa3ff;
+  --input-border: #7e8cab;
+  --success: #85d8b2;
+  --warning: #f5be81;
+  --danger: #ff9daf;
+  --info: #a2bcff;
   --error-ink: #ffb5b2;
   --error-surface: #3c242f;
   --error-border: #75404b;
@@ -52,9 +29,10 @@
   --chart-series-four: #778bb0;
   --chart-open: #efae63;
   --chart-resolved: #67cd98;
+}
 
-  /* Existing Tailwind UI uses these families. Scope their compatibility
-     palette here so out-of-phase routes retain legible utilities in dark. */
+/* Compatibility for legacy slate/semantic utilities on signed-in surfaces. */
+.workspace-theme[data-workspace-theme="dark"] {
   --color-white: var(--surface);
   --color-black: #070912;
   --color-slate-50: #20263b;
@@ -110,26 +88,32 @@
   --color-red-600: #ff9d9a;
   --color-red-700: #ffb5b2;
   --color-red-800: #ffc8c6;
+  --color-orange-50: #392c29;
+  --color-orange-200: #69503b;
+  --color-orange-800: var(--warning);
+  --color-amber-200: #69503b;
+  --color-emerald-200: #3b6356;
+  --color-emerald-600: var(--success);
+  --color-rose-200: #734352;
+  --color-indigo-200: #504974;
 }
 
 .app-shell :focus-visible { outline-color: var(--focus); }
 .workspace-skip { position: fixed; inset: .5rem auto auto .5rem; z-index: 60; padding: .65rem 1rem; background: var(--surface); border-radius: 8px; transform: translateY(-150%); }
 .workspace-skip:focus { transform: translateY(0); }
-.app-shell .page-viewport { max-width: 96rem; padding: clamp(1rem, 3vw, 2.75rem); }
+.app-shell .page-viewport { max-width: 96rem; padding: clamp(var(--space-md), 2.5vw, var(--space-xl)); }
 .workspace-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .5rem; min-height: 60px; padding-inline: clamp(.6rem, 2vw, 1.75rem); }
 .workspace-search-slot { width: min(100%, 23rem); justify-self: center; }
 .workspace-breadcrumb { color: var(--muted); }
 .workspace-breadcrumb :is([aria-current], a:hover) { color: var(--ink); }
 .app-shell .header-search { background: var(--surface-soft); color: var(--muted); }
 .app-shell .header-search:hover { border-color: var(--focus); color: var(--ink); }
-.app-shell .icon-button { min-width: 36px; min-height: 36px; color: var(--muted); }
+.app-shell .icon-button { min-width: var(--control-height); min-height: var(--control-height); color: var(--muted); }
 .app-shell .icon-button:hover, .workspace-theme-toggle[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); }
 .app-shell .header-avatar { color: var(--accent-ink); border-color: var(--line); background: var(--accent-soft); }
-.app-shell .app-sidebar { background: #171a2e; border-color: #343950; }
-.app-shell[data-workspace-theme="dark"] .app-sidebar { background: #121625; }
-.app-shell .sidebar-link { color: #e0e5f1; }
-.app-shell .sidebar-link.is-active { color: #fff; background: #363157; box-shadow: inset 2px 0 #b1a5fa; }
-.app-shell .sidebar-link:hover:not(.is-active) { color: #fff; background: #242940; }
+.app-shell .sidebar-link { color: var(--sidebar-text); border: 1px solid transparent; }
+.app-shell .sidebar-link.is-active { color: var(--sidebar-text); background: #363157; border-color: #6b619a; box-shadow: none; }
+.app-shell .sidebar-link:hover:not(.is-active) { color: var(--sidebar-text); background: var(--sidebar-raised); }
 .app-shell .sidebar-subnav summary { list-style: none; }
 .app-shell .sidebar-subnav summary::-webkit-details-marker { display: none; }
 .app-shell .sidebar-subnav .sidebar-disclosure { flex: none; color: #c3cbe0; transition: transform .16s ease; }
@@ -146,9 +130,6 @@
 .app-shell :is(.page-heading h1, .section-heading h2, .summary-value, .workflow-title) { color: var(--ink); }
 .app-shell .section-heading h2 { font-size: 1.125rem; letter-spacing: -.025em; }
 .app-shell :is(.button-secondary, .summary-card, .workflow-step, .state-panel) { color: var(--ink); border-color: var(--line); background: var(--surface); }
-.app-shell .button-primary { color: #fff; }
-.app-shell[data-workspace-theme="dark"] .button-primary { color: #14162c; }
-.app-shell[data-workspace-theme="dark"] .text-slate-950 { color: var(--ink); }
 .app-shell .button-danger { color: #fff; }
 .app-shell :is(.button-secondary, .workflow-step):hover { border-color: var(--focus); background: var(--surface-hover); }
 .app-shell .workspace-tab, .app-shell .page-viewport :is(summary, th) { color: var(--muted); }
@@ -164,7 +145,7 @@
 .app-shell .chart-row { border-radius: 7px; grid-template-columns: minmax(7rem, 1fr) minmax(2rem, 1.6fr) minmax(2.5rem, auto); }
 .app-shell .chart-row:is(a,button):hover, .app-shell .chart-row[aria-pressed=true] { background: var(--accent-soft); }
 
-.workspace-surface { background: var(--surface); border: 1px solid var(--line); border-radius: 11px; box-shadow: var(--depth); min-width: 0; }
+.workspace-surface { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card); min-width: 0; }
 .workspace-list > li + li { border-top: 1px solid var(--line); }
 .workspace-empty { margin: 0; padding: 1.25rem; color: var(--muted); background: var(--surface-soft); border-radius: 8px; }
 .dashboard-page { gap: clamp(.85rem, 1.5vw, 1.25rem); }
@@ -181,7 +162,7 @@
 .dashboard-scope-note strong { color: var(--chart-open); }
 .dashboard-dataset-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .7rem .9rem; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
 .dashboard-dataset-toolbar > div:first-child { min-width: 0; }
-.dashboard-dataset-toolbar > div:first-child strong { display: block; overflow: hidden; color: var(--ink); text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; }
+.dashboard-dataset-toolbar > div:first-child strong { display: block; color: var(--ink); overflow-wrap: anywhere; font-size: .9rem; }
 .dashboard-dataset-tools { display: flex; align-items: end; gap: 1rem; }
 .dataset-picker { position: relative; width: min(19rem, 42vw); }
 .dataset-picker > label { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .7rem; font-weight: 600; }
@@ -248,7 +229,7 @@
 .workspace-list-section :is(.dashboard-recent-list li, .dashboard-activity-list li, .dashboard-model-row) { border-color: var(--line); }
 .workspace-list-section :is(.dashboard-recent-list a, .dashboard-model-row, .dashboard-activity-list li > div) { color: var(--ink); overflow-wrap: anywhere; }
 .dashboard-recent-list a:hover { color: var(--accent-ink); }
-.dashboard-recent-list a :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; }
+.dashboard-recent-list a :is(span, strong, small), .dashboard-model-row small { display: block; white-space: normal; overflow-wrap: anywhere; }
 .dashboard-recent-list a strong { font-weight: 600; }
 .dashboard-recent-list a small, .dashboard-model-row small { color: var(--muted); font-size: .72rem; }
 .dashboard-model-list { margin: 0; padding: 0; list-style: none; }
@@ -296,7 +277,7 @@
 .app-shell .page-viewport .data-upload-dialog button:not(.button-primary) { color: var(--muted); }
 .app-shell .page-viewport .data-upload-dialog button:not(.button-primary):hover { color: var(--ink); }
 .app-shell .page-viewport .prediction-workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 1rem; }
-@media (min-width: 72rem) {
+@media (min-width: 80rem) {
   .app-shell .page-viewport .prediction-workspace-grid { grid-template-columns: minmax(25rem, .9fr) minmax(28rem, 1.1fr); }
 }
 

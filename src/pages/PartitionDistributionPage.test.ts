@@ -40,7 +40,7 @@ test('partition comparison UI distinguishes loading, missing configuration, empt
   assert.equal(getPartitionDistributionContentState(base), 'ready');
 });
 
-test('target/category charts use actual backend proportions and arbitrary partition labels', () => {
+test('target/category charts preserve backend proportions without using labels as keys', () => {
   assert.deepEqual(
     buildPartitionCategoryChartData(
       [
@@ -54,32 +54,40 @@ test('target/category charts use actual backend proportions and arbitrary partit
           reference_percentage: 75,
           comparison_percentage: 25,
         },
-      ],
-      'development cohort',
-      'future holdout'
+      ]
     ),
     [
       {
         category: 'review',
-        'development cohort': 25,
-        'future holdout': 75,
+        reference: 25,
+        comparison: 75,
       },
       {
         category: 'stable',
-        'development cohort': 75,
-        'future holdout': 25,
+        reference: 75,
+        comparison: 25,
       },
     ]
   );
   const partial = buildPartitionCategoryChartData(
-    [{ category: 'only-left', reference_percentage: 100, comparison_percentage: null }],
-    'left',
-    'right'
+    [{ category: 'only-left', reference_percentage: 100, comparison_percentage: null }]
   );
-  assert.deepEqual(partial, [{ category: 'only-left', left: 100, right: null }]);
+  assert.deepEqual(partial, [{ category: 'only-left', reference: 100, comparison: null }]);
   assert.equal(
-    buildPartitionCategoryChartData({ malformed: true }, 'left', 'right').length,
+    buildPartitionCategoryChartData({ malformed: true }).length,
     0
+  );
+  assert.deepEqual(
+    buildPartitionCategoryChartData([
+      { category: 'category', reference_percentage: 0, comparison_percentage: 100 },
+      { category: 'évaluation[futur].温度', reference_percentage: 100, comparison_percentage: 0 },
+      { category: '__proto__', reference_percentage: null, comparison_percentage: null },
+    ]),
+    [
+      { category: 'category', reference: 0, comparison: 100 },
+      { category: 'évaluation[futur].温度', reference: 100, comparison: 0 },
+      { category: '__proto__', reference: null, comparison: null },
+    ],
   );
 });
 

@@ -1,3 +1,4 @@
+import { TableRegion } from '../components/common/TableRegion';
 import { WorkspaceViews } from '../components/common/WorkspaceViews';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -454,7 +455,7 @@ export const ReportDetailPage: React.FC = () => {
             Persisted Dataset Manifest
           </h2>
           {report.persistedContent?.datasets.length ? (
-            <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <TableRegion label="Persisted dataset manifest" className="rounded-lg border border-slate-200">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-500">
                   <tr>
@@ -475,7 +476,7 @@ export const ReportDetailPage: React.FC = () => {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableRegion>
           ) : (
             <p className="text-xs text-slate-600">No persisted dataset manifest is available in this report.</p>
           )}

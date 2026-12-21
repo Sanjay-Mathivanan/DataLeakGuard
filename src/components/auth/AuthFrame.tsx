@@ -10,8 +10,7 @@ export function AuthFrame({ children }: { children: ReactNode }) {
           <span className="auth-brand-name">DataLeakGuard</span>
         </div>
         <div className="auth-story-content relative z-10 max-w-lg">
-          <p className="auth-story-kicker">Data &amp; Model Security</p>
-          <h2 className="mt-4 text-4xl font-semibold leading-tight tracking-[-0.04em] text-white xl:text-5xl">
+          <h2 className="text-4xl font-semibold leading-tight tracking-[-0.04em] text-white xl:text-5xl">
             Security evidence, organized around your work.
           </h2>
           <p className="auth-story-copy mt-5">
@@ -30,7 +29,7 @@ export function AuthFrame({ children }: { children: ReactNode }) {
       <main className="auth-form-side flex min-h-screen flex-col items-center justify-center px-5 py-8 sm:px-10">
         <div className="mb-7 flex items-center gap-2.5 lg:hidden">
           <BrandMark className="auth-mobile-mark h-9 w-9 rounded-lg p-1" />
-          <span className="text-base font-semibold tracking-tight text-slate-900">DataLeakGuard</span>
+          <span className="text-base font-semibold tracking-tight text-[var(--ink)]">DataLeakGuard</span>
         </div>
         {children}
       </main>
